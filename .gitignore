@@ -1,0 +1,51 @@
+# ---- Gradle / build output ----
+.gradle/
+build/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# ---- Build artifacts ----
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.aar
+*.zip
+*.hprof
+*.log
+
+# ---- Signing keys / secrets ----
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+*.p12
+*.pfx
+*.pem
+*.key
+
+# ---- Local config ----
+local.properties
+.env
+.env.*
+
+# ---- Tokens ----
+*.token
+*.tokens
+*_token.txt
+token.properties
+secrets.properties
+
+# ---- IDE ----
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.DS_Store
+Thumbs.db

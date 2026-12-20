@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ShizukuBridge</string>
+    <string name="token_label">Token</string>
+    <string name="token_hint">点击眼睛显示/隐藏，长按复制</string>
+    <string name="service_running">运行中</string>
+    <string name="service_stopped">已停止</string>
+</resources>

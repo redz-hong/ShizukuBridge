@@ -1,0 +1,11 @@
+<resources>
+    <color name="bridge_bg">#F5F5F5</color>
+    <color name="bridge_card">#FFFFFF</color>
+    <color name="bridge_text">#212121</color>
+    <color name="bridge_secondary">#757575</color>
+    <color name="bridge_accent">#1565C0</color>
+    <color name="bridge_danger">#C62828</color>
+    <color name="bridge_success">#2E7D32</color>
+    <color name="bridge_warning">#EF6C00</color>
+    <color name="bridge_divider">#E0E0E0</color>
+</resources>
