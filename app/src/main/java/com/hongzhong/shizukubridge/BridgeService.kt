@@ -10,43 +10,29 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
-import fi.iki.elonen.NanoHTTPD
-import java.io.File
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 按需唤醒 + 空闲自杀的桥接前台服务。
- * - 使用 specialUse 前台服务类型（不受 dataSync 6 小时限制）
- * - 空闲超过 45 秒自动关闭 NanoHTTPD、释放线程池、停止服务并移除通知
+ * ShizukuBridge 客户端前台服务。
+ *
+ * 不再监听本地端口，而是作为 HTTPS 客户端连接 ShizukuBridgeLib 在
+ * https://127.0.0.1:47110 启动的本地服务，并定期携带 Token 调用 /api/hello 检查连通性。
  */
 class BridgeService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val shuttingDown = AtomicBoolean(false)
 
-    @Volatile
-    private var lastActiveTime: Long = 0L
-
     private lateinit var tokenManager: TokenManager
     private lateinit var notificationHelper: NotificationHelper
-    private lateinit var rateLimiter: RateLimiter
-    private lateinit var shizukuHelper: ShizukuHelper
-    private lateinit var capabilityExecutor: CapabilityExecutor
+    private lateinit var httpClient: BridgeHttpClient
 
-    private var httpServer: BridgeHttpServer? = null
-
-    private val idleCheckRunnable = object : Runnable {
-        override fun run() {
-            if (!isRunning) return
-            val idleMillis = System.currentTimeMillis() - lastActiveTime
-            if (idleMillis > IDLE_TIMEOUT_MILLIS) {
-                Log.i(TAG, "服务空闲 ${idleMillis}ms，超过 ${IDLE_TIMEOUT_MILLIS}ms，自动停止")
-                shutdownService("idle_timeout")
-            } else {
-                mainHandler.postDelayed(this, IDLE_CHECK_INTERVAL_MILLIS)
-            }
-        }
-    }
+    @Volatile
+    private var healthExecutor: ScheduledExecutorService? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -54,9 +40,7 @@ class BridgeService : Service() {
         tokenManager = TokenManager(filesDir)
         tokenManager.getToken()
         notificationHelper = NotificationHelper(app)
-        rateLimiter = RateLimiter()
-        shizukuHelper = ShizukuHelper(app)
-        capabilityExecutor = CapabilityExecutor(app, shizukuHelper, notificationHelper)
+        httpClient = BridgeHttpClient(app, tokenManager, DEFAULT_PORT)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,87 +52,80 @@ class BridgeService : Service() {
         }
 
         if (shuttingDown.get()) {
-            // 正在清理中，忽略重复唤醒
             return START_NOT_STICKY
         }
 
         if (isRunning) {
-            lastActiveTime = System.currentTimeMillis()
             return START_NOT_STICKY
         }
 
-        // 1. 先绑定 127.0.0.1:47110 起最多 20 个端口
-        if (!startHttpServer()) {
-            shutdownService("server_start_failed")
-            return START_NOT_STICKY
-        }
-
-        // 2. specialUse 前台服务；失败时返回 false 并清理，不崩溃
-        if (!startForegroundSafely(listeningPort)) {
+        if (!startForegroundSafely()) {
             shutdownService("foreground_start_failed")
             return START_NOT_STICKY
         }
 
         isRunning = true
-        lastActiveTime = System.currentTimeMillis()
-        mainHandler.removeCallbacks(idleCheckRunnable)
-        mainHandler.postDelayed(idleCheckRunnable, IDLE_CHECK_INTERVAL_MILLIS)
+        isConnected = false
+        lastError = ""
+        lastCheckedAt = 0L
 
-        // 3. 尝试刷新 Shizuku 状态，未授权时请求权限（异常均被 ShizukuHelper 吞掉并记日志）
-        try {
-            val state = shizukuHelper.refresh()
-            if (state == ShizukuState.NO_PERMISSION) {
-                shizukuHelper.requestPermission()
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "刷新 Shizuku 状态失败", t)
+        val executor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "bridge-client-health").apply { isDaemon = true }
         }
-
+        healthExecutor = executor
+        executor.scheduleWithFixedDelay(
+            { checkConnection() },
+            0L,
+            HEALTH_CHECK_INTERVAL_SECONDS,
+            TimeUnit.SECONDS
+        )
+        Log.i(TAG, "客户端服务已启动，目标 $TARGET_URL")
         return START_NOT_STICKY
     }
 
-    private fun startHttpServer(): Boolean {
-        for (offset in 0 until PORT_ATTEMPTS) {
-            val port = PORT_START + offset
-            val server = BridgeHttpServer(
-                appContext = applicationContext,
-                port = port,
-                tokenManager = tokenManager,
-                rateLimiter = rateLimiter,
-                capabilityExecutor = capabilityExecutor,
-                shizukuHelper = shizukuHelper,
-                onRequestActivity = { lastActiveTime = System.currentTimeMillis() },
-                onShutdownRequested = { requestShutdownFromHttp() }
-            )
-            try {
-                server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
-                httpServer = server
-                listeningPort = port
-                writePortFile(port)
-                Log.i(TAG, "桥接 HTTP 服务已启动：http://${BridgeHttpServer.HOST}:$port")
-                return true
-            } catch (t: Throwable) {
-                try {
-                    server.stop()
-                } catch (_: Throwable) {
-                }
-                server.shutdownExecutor()
+    private fun checkConnection() {
+        if (!isRunning || shuttingDown.get()) return
+        val startNanos = System.nanoTime()
+        val result = httpClient.hello()
+        val durationMs = (System.nanoTime() - startNanos) / 1_000_000L
+        try {
+            LogBuffer.record("/api/hello", HOST, result.status, durationMs)
+        } catch (_: Throwable) {
+        }
 
-                if (t is java.io.IOException) {
-                    Log.w(TAG, "端口 $port 不可用，尝试下一个端口", t)
-                    continue
+        val previousConnected = isConnected
+        lastCheckedAt = System.currentTimeMillis()
+        if (result.ok && result.status == 200) {
+            val parsedOk = try {
+                JSONObject(result.body).optBoolean("ok", false)
+            } catch (_: Throwable) {
+                false
+            }
+            if (parsedOk) {
+                isConnected = true
+                lastError = ""
+                if (!previousConnected) {
+                    Log.i(TAG, "已连接 ShizukuBridgeLib HTTPS 服务：$TARGET_URL")
                 }
-                Log.e(TAG, "启动 HTTP 服务失败", t)
-                return false
+            } else {
+                isConnected = false
+                lastError = "服务响应异常 (HTTP ${result.status})"
+                if (previousConnected) {
+                    Log.w(TAG, lastError)
+                }
+            }
+        } else {
+            isConnected = false
+            lastError = result.error ?: "HTTP ${result.status}"
+            if (previousConnected) {
+                Log.w(TAG, "与 ShizukuBridgeLib 服务断开：$lastError")
             }
         }
-        Log.e(TAG, "端口 $PORT_START~${PORT_START + PORT_ATTEMPTS - 1} 全部被占用，无法启动")
-        return false
     }
 
-    private fun startForegroundSafely(port: Int): Boolean {
+    private fun startForegroundSafely(): Boolean {
         return try {
-            val notification = notificationHelper.buildForegroundNotification(port)
+            val notification = notificationHelper.buildForegroundNotification(DEFAULT_PORT)
             val fgsType = if (Build.VERSION.SDK_INT >= 34) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             } else {
@@ -166,76 +143,36 @@ class BridgeService : Service() {
         }
     }
 
-    private fun writePortFile(port: Int) {
-        try {
-            val portFile = File(filesDir, PORT_FILE_NAME)
-            portFile.writeText(port.toString(), Charsets.UTF_8)
-            TokenManager.chmod600(portFile)
-        } catch (t: Throwable) {
-            Log.w(TAG, "写入 port.txt 失败", t)
-        }
-    }
-
-    private fun deletePortFile() {
-        try {
-            File(filesDir, PORT_FILE_NAME).delete()
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun requestShutdownFromHttp() {
-        Log.i(TAG, "收到 /api/shutdown 请求，稍后停止服务")
-        mainHandler.postDelayed({
-            shutdownService("api_shutdown")
-        }, API_SHUTDOWN_DELAY_MILLIS)
-    }
-
     /**
-     * 统一清理流程：关闭 NanoHTTPD -> 释放线程池 -> stopSelf -> 移除前台通知。
-     * 使用 AtomicBoolean 保证只执行一次。
+     * 统一清理流程：停止健康检查线程 -> stopSelf -> 移除前台通知。
      */
     private fun shutdownService(reason: String) {
         if (!shuttingDown.compareAndSet(false, true)) return
-        lastStopReason = reason
         isRunning = false
-        mainHandler.removeCallbacks(idleCheckRunnable)
-        Log.i(TAG, "停止桥接服务：$reason")
+        isConnected = false
+        lastStopReason = reason
+        Log.i(TAG, "停止客户端服务：$reason")
 
-        val server = httpServer
-        httpServer = null
-        if (server != null) {
-            // 1. 关闭 NanoHTTPD
-            try {
-                server.stop()
-            } catch (t: Throwable) {
-                Log.w(TAG, "关闭 HTTP 服务失败", t)
-            }
-            // 2. 释放线程池
-            server.shutdownExecutor()
-        }
-
+        val executor = healthExecutor
+        healthExecutor = null
         try {
-            capabilityExecutor.releaseTts()
+            executor?.shutdownNow()
         } catch (_: Throwable) {
         }
-        listeningPort = 0
-        deletePortFile()
 
-        // 3. stopSelf()
         try {
             stopSelf()
         } catch (_: Throwable) {
         }
-        // 4. 移除前台通知
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (t: Throwable) {
             Log.w(TAG, "移除前台通知失败", t)
         }
+        shuttingDown.set(false)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        // API 34+ 前台服务超时兜底：立即停止，避免 RemoteServiceException
         Log.w(TAG, "前台服务超时回调 startId=$startId fgsType=$fgsType，立即停止")
         shutdownService("fgs_timeout")
     }
@@ -247,43 +184,21 @@ class BridgeService : Service() {
         }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             LogBuffer.clear()
-            // 释放可重建对象（TTS 会在下次调用时懒加载重建）
-            try {
-                capabilityExecutor.releaseTts()
-            } catch (_: Throwable) {
-            }
             System.gc()
         }
     }
 
     override fun onDestroy() {
         isRunning = false
+        isConnected = false
         mainHandler.removeCallbacksAndMessages(null)
 
-        val server = httpServer
-        httpServer = null
-        if (server != null) {
-            try {
-                server.stop()
-            } catch (_: Throwable) {
-            }
-            try {
-                server.shutdownExecutor()
-            } catch (_: Throwable) {
-            }
-        }
-
+        val executor = healthExecutor
+        healthExecutor = null
         try {
-            capabilityExecutor.release()
+            executor?.shutdownNow()
         } catch (_: Throwable) {
         }
-        try {
-            shizukuHelper.release()
-        } catch (_: Throwable) {
-        }
-
-        listeningPort = 0
-        deletePortFile()
 
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -308,13 +223,11 @@ class BridgeService : Service() {
 
         const val NOTIFICATION_ID = NotificationHelper.FOREGROUND_NOTIFICATION_ID
 
-        private const val PORT_START = 47110
-        private const val PORT_ATTEMPTS = 20
-        private const val PORT_FILE_NAME = "port.txt"
+        const val HOST = "127.0.0.1"
+        const val DEFAULT_PORT = 47110
+        const val TARGET_URL = "https://$HOST:$DEFAULT_PORT"
 
-        private const val IDLE_CHECK_INTERVAL_MILLIS = 10_000L
-        private const val IDLE_TIMEOUT_MILLIS = 45_000L
-        private const val API_SHUTDOWN_DELAY_MILLIS = 300L
+        private const val HEALTH_CHECK_INTERVAL_SECONDS = 10L
 
         /** 供 MainActivity 轮询读取；service 不持有 Activity 引用。 */
         @Volatile
@@ -322,7 +235,15 @@ class BridgeService : Service() {
             private set
 
         @Volatile
-        var listeningPort: Int = 0
+        var isConnected: Boolean = false
+            private set
+
+        @Volatile
+        var lastError: String = ""
+            private set
+
+        @Volatile
+        var lastCheckedAt: Long = 0L
             private set
 
         @Volatile

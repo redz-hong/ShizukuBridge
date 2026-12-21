@@ -3,24 +3,35 @@ ShizukuBridge —— 当前代码功能总结
 ====================================================================
 说明：本文件仅作为项目文档，位于项目根目录，不参与 Gradle 编译，
       也不会被打包进 APK（打包内容仅来自 app/src/main 与依赖）。
-整理时间：2026-12-20 07:05
+整理时间：2026-12-21
 
 --------------------------------------------------------------------
 一、项目基础信息
 --------------------------------------------------------------------
-- 类型：Android 本地 HTTP 中转网关应用（配合 Minecraft 模组使用）
+- 类型：Android 本地 HTTPS 桥接客户端应用（配合 Minecraft
+  ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
 - 版本：versionName 1.0.0，versionCode 1
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
-- 网络框架：NanoHTTPD 2.3.1；JSON 使用 Android 内置 org.json
-- 权限框架：Shizuku API / Provider 13.1.5（官方坐标 dev.rikka.shizuku）
-- 明确未引入：Compose、Ktor、Netty、OkHttp、Gson、Moshi、Jackson、
-  Retrofit、Room、依赖注入框架、协程
+- 网络框架：Android 内置 HttpsURLConnection；JSON 使用 org.json；
+  已移除 NanoHTTPD 2.3.1，不再在 Android 侧监听端口
+- 权限框架：
+  * Shizuku API / Provider 13.1.5（官方坐标 dev.rikka.shizuku，ADB/root 权限模型）；
+  * Dhizuku API 2.5.4（io.github.iamr0s:Dhizuku-API，DeviceOwner
+    设备所有者权限模型，与 Shizuku 集成相互独立；2.6.0+ 要求
+    compileSdk 36/37，当前 SDK 仅 android-35，故固定 2.5.4）
+- 明确未引入：Compose、Ktor、Netty、OkHttp、NanoHTTPD、Gson、Moshi、
+  Jackson、Retrofit、Room、依赖注入框架、协程
 - 构建配置：AGP 8.7.3，Gradle Wrapper 8.9，Java / Kotlin 目标 17，
-  buildConfig 关闭；release 开启 isMinifyEnabled 与 isShrinkResources，
+  buildConfig 关闭；buildToolsVersion = "35.0.0"；
+  release 开启 isMinifyEnabled 与 isShrinkResources，
   使用 proguard-android-optimize.txt + app/proguard-rules.pro
+- Release 签名：构建时从外部路径读取
+  ~/.android-keystores/shizukubridge/shizukubridge-release.p12（PKCS12，
+  别名 shizukubridge）与同目录 keystore-password.txt；文件缺失时
+  release 不启用签名配置，产出 unsigned APK；仓库不保存密钥或密码
 - 构建命令：./gradlew assembleDebug / ./gradlew assembleRelease
 - 入口组件：
   * 界面：com.hongzhong.shizukubridge.MainActivity
@@ -35,254 +46,304 @@ ShizukuBridge —— 当前代码功能总结
 二、整体架构与运行流程
 --------------------------------------------------------------------
 - 定位：Minecraft Java 版模组运行在独立 JVM 中，无法直接调用 Android
-  系统能力；ShizukuBridge 在 Android 侧提供本地 HTTP 接口，
-  把通知、震动、TTS、剪贴板、Shizuku shell 等能力暴露给模组。
-- 服务默认不运行：只有外部 Intent（例如 Minecraft 模组唤醒）或用户在
-  MainActivity 手动点击“启动服务”时才会启动 BridgeService。
-- 服务启动后按需监听本地回环 HTTP 服务，并进入前台服务状态，
-  在通知栏显示监听端口。
+  系统能力；由 ShizukuBridgeLib 在该 JVM 内启动本地 HTTPS 服务端，
+  ShizukuBridge Android 应用作为 HTTPS 客户端连接服务端，双方通过
+  共享 Token 鉴权。
+- 客户端角色：
+  * 不监听任何本地端口，不再生成/维护 port.txt；
+  * 固定目标地址：https://127.0.0.1:47110；
+  * 通过 APK 内置证书 assets/shizukubridge_cert.der 精确固定信任
+    ShizukuBridgeLib 的自签名证书；
+  * 每次请求自动携带应用本地保存的 Token（X-Bridge-Token）。
 - 请求链路：
-  NanoHTTPD(127.0.0.1) → 2 线程 daemon 线程池 → BridgeHttpServer 路由
-  → 限流 / 鉴权 / 能力白名单 / 参数校验 → CapabilityExecutor 或
-  ShizukuHelper → 统一 JSON 响应。
-- 运行期间每收到一次 HTTP 请求都会刷新 lastActiveTime；
-  空闲超时或调用 /api/shutdown 后，服务自动回收资源并停止。
+  前台客户端服务 BridgeService
+    → 单线程 daemon 调度器（bridge-client-health，每 10 秒）
+    → BridgeHttpClient（HttpsURLConnection + 固定证书）
+    → POST https://127.0.0.1:47110/api/hello
+    → ShizukuBridgeLib LocalHttpsBridgeServer（读取请求体 → Token
+       常量时间校验 → 路由 → 统一 JSON 响应）
+    → 客户端解析响应并更新连接状态、记录内存请求日志。
+- 服务端由用户配置 Token 后启动（详细信息见
+  ../ShizukuBridgeLib/README.md）；客户端仅负责连接和健康检查，
+  停止客户端不会停止 ShizukuBridgeLib 服务端。
 
 --------------------------------------------------------------------
-三、服务生命周期（按需启动与空闲退出）
+三、客户端服务生命周期（BridgeService）
 --------------------------------------------------------------------
-1. 启动
-   - Manifest 中 BridgeService 为 exported=false，防止外部应用随意绑定；
+1. onCreate
+   - 初始化 TokenManager(filesDir)，调用 getToken() 确保 Token 文件存在；
+   - 创建 NotificationHelper 与 BridgeHttpClient；
+   - 目标固定为 https://127.0.0.1:47110。
+2. 启动
+   - Manifest 中 BridgeService 为 exported=false；
    - 用户在界面点击“启动服务”时通过 startForegroundService 发送
-     ACTION_WAKE Intent；外部模组可发送带 ACTION_WAKE 的 Intent 启动；
-   - onStartCommand 收到 ACTION_STOP 时立即走清理流程。
-2. 端口监听
-   - 只监听 127.0.0.1；
-   - 默认端口 47110，被占用时依次递增，最多尝试 20 个端口
-     （47110~47129）；
-   - 实际端口写入 filesDir/port.txt，文件权限设置为 600；
-   - 关闭服务时删除 port.txt。
+     ACTION_WAKE Intent；外部可通过带 ACTION_WAKE / ACTION_START
+     的 Intent 启动；
+   - onStartCommand 收到 ACTION_STOP 时立即执行统一停止流程；
+   - 若已在运行则保持运行，不重复创建调度器。
 3. 前台服务
    - Manifest 声明 foregroundServiceType="specialUse"，并配置
      PROPERTY_SPECIAL_USE_FGS_SUBTYPE 属性文案；
    - Android 14+ 使用带 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-     的 startForeground 重载，其他版本按情况调用两参数版本；
-   - startForeground 调用包裹 try-catch，失败时返回 false 并立即清理，
+     的 startForeground 重载，其他版本使用两参数版本；
+   - 前台通知标题“ShizukuBridge 客户端正在运行”，内容显示
+     “连接 https://127.0.0.1:47110”；
+   - startForeground 包裹 try-catch，失败时返回 false 并立即清理，
      不抛出未捕获异常导致崩溃；
-   - 实现 onTimeout(startId, fgsType)，触发后立即 stopSelf()/清理；
+   - 实现 onTimeout(startId, fgsType)，触发后立即走停止与清理流程；
    - 不申请 WAKE_LOCK 权限。
-4. 空闲自动停止
-   - 每 10 秒检查一次 lastActiveTime；
-   - 空闲超过 45 秒时依次执行：
-     关闭 NanoHTTPD → 释放 2 线程请求池 → 释放 TTS 等可重建对象
-     → stopSelf() → 移除前台通知并删除 port.txt；
-   - 使用 AtomicBoolean 保证清理流程只执行一次；
-   - onDestroy 再次兜底释放 HTTP 服务、Shizuku 监听、TTS 与通知。
-5. /api/shutdown
-   - 校验 token 后先返回 {"ok":true,"data":{"bye":true}}；
-   - 约 300ms 后延迟触发统一停止流程，确保响应先发回客户端。
+4. 周期健康检查
+   - 创建单线程 ScheduledExecutorService，线程名 bridge-client-health，
+     为 daemon 线程；
+   - 初始延迟 0 秒立即执行一次，之后 scheduleWithFixedDelay 每 10 秒执行；
+   - 调用 BridgeHttpClient.hello()，即 POST /api/hello；
+   - 仅当 HTTP 状态为 200 且响应 JSON 中 ok=true 时标记 isConnected=true，
+     否则 isConnected=false 并记录 lastError；
+   - 每次健康检查记录一条 LogBuffer 日志（uri=/api/hello，ip=127.0.0.1，
+     状态码与耗时）；
+   - 更新 lastCheckedAt；连接/断开状态变化时写入 Log。
+5. 停止
+   - ACTION_STOP、前台服务超时、前台启动失败均走 shutdownService：
+     释放调度器（shutdownNow）→ stopSelf() → stopForeground 移除通知；
+   - onDestroy 兜底停止调度器、移除前台通知并取消 NotificationManager 通知；
+   - 当前版本没有空闲自动退出机制，客户端服务会持续运行直到用户或系统停止。
 6. 开机广播
    - BootReceiver 只响应 ACTION_BOOT_COMPLETED；
-   - 若桥接服务未运行，仅发送通知“桥接未运行，进入 Minecraft 时会自动唤醒”；
+   - 若客户端服务未运行，仅发送状态通知“ShizukuBridge 客户端未运行”，
+     提示用户打开应用启动客户端；
    - 绝不在开机广播中启动 BridgeService。
+7. 内存回收
+   - onTrimMemory 达到 TRIM_MEMORY_UI_HIDDEN 时清空请求日志；
+   - 达到 TRIM_MEMORY_BACKGROUND 时清空日志并调用 System.gc()。
 
 --------------------------------------------------------------------
-四、HTTP 服务器与统一协议
+四、HTTPS 客户端与统一协议
 --------------------------------------------------------------------
-- 服务器：NanoHTTPD 2.3.1（实际包名 fi.iki.elonen）。
-- 监听地址：仅 127.0.0.1。
-- 请求方式：全部接口只接受 POST，其他方法返回 405 method_not_allowed。
-- 路径前缀：只处理 /api/ 路径，其他路径返回 404 not_found。
-- 线程模型：自定义 NanoHTTPD.AsyncRunner 把请求交给固定 2 线程的
-  ThreadPoolExecutor，线程名 bridge-http-N，全部为 daemon 线程；
-  关闭服务时 shutdownExecutor() 调用 shutdownNow() 释放。
-- 请求体：content-length 超过 1MB 返回 413 payload_too_large；
-  读取失败返回 400 bad_request。
-- JSON 解析：能力接口解析失败返回 400 invalid_json；
-  空请求体视为空 JSON 对象 {}；/api/hello 不要求解析业务参数。
-- 统一响应格式：
+- 实现类：BridgeHttpClient.kt
+- 目标地址：https://127.0.0.1:47110 + path（端口常量
+  BridgeService.DEFAULT_PORT = 47110，不自动探测其他端口）
+- 传输安全：
+  * 使用 HttpsURLConnection；
+  * 从 assets/shizukubridge_cert.der 读取 X.509 证书，构造仅包含该证书
+    的 KeyStore 与 TrustManagerFactory，再初始化 TLS SSLContext；
+  * 仅信任与 ShizukuBridgeLib 打包证书一致的证书，不信任系统 CA；
+  * 客户端证书固定目标证书 SHA-256：
+    E846F84183605E595227E098C7384E35557C28208014E9DEBBEA812FCCBC630E
+- 请求配置：
+  * 方法固定 POST，doOutput=true；
+  * Content-Type: application/json; charset=utf-8；
+  * Cache-Control: no-store；
+  * X-Bridge-Token: 来自 TokenManager.getToken()；
+  * 关闭缓存（useCaches=false）与自动重定向（instanceFollowRedirects=false）；
+  * 连接超时 3 秒，读取超时 5 秒；
+  * 请求体以 UTF-8 JSON 字节写出，使用固定长度流模式；
+  * 请求结束在 finally 中 disconnect()。
+- 响应处理：
+  * 读取状态码与响应体（2xx 读 inputStream，其他读 errorStream）；
+  * 异常不向上抛出，记录日志并返回 ok=false、status=0、error=message；
+  * isSuccessful 要求 result.ok=true、HTTP 200 且响应 JSON ok=true；
+  * 业务方法解析 data 对象并返回对应值，失败返回 null/false。
+- 封装方法：
+  * hello()：POST /api/hello，空 JSON 对象 {}
+  * readFile(path)：POST /api/readFile，请求 {"path":...}，解析
+    data.content 后进行 Base64 解码，失败或空内容返回 null
+  * writeFile(path, data)：POST /api/writeFile，data 以 Base64（NO_WRAP）
+    编码，成功返回 data.written == true
+  * playSystemSound(soundId)：POST /api/playSystemSound，成功返回
+    data.played == true
+  * vibrate(milliseconds)：POST /api/vibrate，成功返回
+    data.vibrated == true
+  * shutdown()：POST /api/shutdown，成功返回 data.bye == true
+  * 当前 BridgeService 仅使用 hello()；其余方法已实现供后续扩展。
+- 通用响应约定（由 ShizukuBridgeLib 实现）：
   * 成功：{"ok":true,"data":{...}}
   * 失败：{"ok":false,"error":"..."}
-  * 能力关闭：{"ok":false,"error":"capability_disabled","capability":"xxx"}
-  * 限流：{"ok":false,"error":"rate_limited","retryAfter":秒数}
-- 所有响应均带 Content-Type: application/json; charset=utf-8 与
-  Cache-Control: no-store。
-- NanoHTTPD 2.3.1 内置状态枚举缺少 504，BridgeHttpServer.statusFor
-  通过自定义 IStatus 补充 "504 Gateway Timeout"。
+  * 所有响应均带 Content-Type: application/json; charset=utf-8 与
+    Cache-Control: no-store。
 
 --------------------------------------------------------------------
-五、API 接口明细
+五、ShizukuBridgeLib 本地 HTTPS 服务端接口概览
 --------------------------------------------------------------------
-1. POST /api/hello（无需 token）
-   - 请求体可为空或 {}；
-   - 返回 data：
-     * version："1.0.0"
-     * shizuku：四态小写字符串
-       not_installed / not_running / no_permission / ready
-     * capabilities：当前已开启能力 key 的 JSON 数组
-   - 用于模组探测版本、Shizuku 状态与能力开关。
+- 服务端实现：LocalHttpsBridgeServer / BridgeServerConfig / JsonUtil
+  （详见 ../ShizukuBridgeLib/README.md）
+- 监听地址：仅 127.0.0.1，默认端口 47110，HTTP 服务端类型为 JDK 内置
+  com.sun.net.httpserver.HttpsServer，使用随库打包的自签名证书
+  /shizukubridge-lib/localhost.p12（别名 shizukubridge）。
+- 请求处理顺序：仅 POST（否则 405）→ 先读完请求体并限制 1MB
+  （超出 413 payload_too_large）→ 校验 X-Bridge-Token（缺失/错误 401
+  unauthorized）→ 路径必须以 /api/ 开头（否则 404 not_found）→
+  JSON 解析（非法 400 invalid_json）→ 路由。
+- 除 /api/hello 允许空请求体外，其余接口空请求体会解析失败；
+  统一响应为 JSON。
+- 接口列表（全部需要 Token）：
 
-2. POST /api/notify（需要 token，能力 notify，默认开启）
-   - 参数：title（缺省 "ShizukuBridge"）、text（默认空）、
-     channel（默认 "bridge"）、priority（low / default / high）；
-   - priority 非法返回 400 invalid_priority；
-   - 发送 BigTextStyle 通知，通道 importance 按 priority 映射；
-   - 无法发通知（权限被拒等）返回 403 notification_not_allowed；
-   - 成功返回 data：sent=true、channel、priority。
+  1. POST /api/hello
+     - 请求体可空或 {}；
+     - 返回 data：version（"1.0.0"）、service（"shizukubridge-lib"）、
+       port、android（PlatformUtil.isAndroid()）、windows
+       （PlatformUtil.isWindows()）。
 
-3. POST /api/vibrate（需要 token，能力 vibrate，默认开启）
-   - 参数：pattern 长整型数组，长度 1~256，每项必须 >=0，
-     单项上限钳制为 60000ms，且不能全为 0；
-   - 缺少或非法返回 400 missing_pattern / invalid_pattern；
-   - Android 12+ 通过 VibratorManager 获取默认 Vibrator，
-     低版本回退 VIBRATOR_SERVICE；
-   - 优先反射检查 canVibrate()，不存在时回退 hasVibrator()；
-   - 无振动马达或不可振动返回 403 cannot_vibrate；
-   - 成功返回 data：vibrated=true。
+  2. POST /api/readFile
+     - 参数 path 必填，缺失/空返回 400 missing_path；
+     - 调用 ISystemBridge.readFile(path)；
+     - 返回 data.content：读取成功为 Base64 字符串，读取失败为 null。
 
-4. POST /api/tts（需要 token，能力 tts，默认关闭）
-   - 参数：text（必填非空）、rate（默认 1.0，(0,4]）、
-     pitch（默认 1.0，(0,4]）；
-   - 参数非法返回 400 empty_text / invalid_rate / invalid_pitch；
-   - TextToSpeech 采用懒加载 + 5 秒等待闩，初始化失败或无可用引擎
-     返回 503 tts_unavailable；
-   - 朗读使用 QUEUE_FLUSH，成功返回 data：spoken=true。
+  3. POST /api/writeFile
+     - 参数 path、data 必填，缺失分别返回 400 missing_path /
+       missing_data；data 非法 Base64 返回 400 invalid_data；
+     - 调用 ISystemBridge.writeFile(path, bytes)（当前 PcSystemBridge
+       自动创建父目录并覆盖写入）；
+     - 返回 data.written：布尔值。
 
-5. POST /api/clipboard（需要 token，能力 clipboard，默认关闭）
-   - 参数：text（必填非空），空内容返回 400 empty_text；
-   - Android 13 以下或应用当前处于前台（IMPORTANCE_FOREGROUND）时
-     直接写入系统剪贴板，返回 data：written=true；
-   - Android 13+ 不在前台或直接写入失败时，降级为 BigTextStyle 通知
-     “剪贴板内容（请长按复制）”，返回 data：
-     degraded="notification"、notified=是否通知成功。
+  4. POST /api/playSystemSound
+     - 参数 soundId 必填，缺失返回 400 missing_sound_id；
+     - 调用 ISystemBridge.playSystemSound(soundId)；
+     - 返回 data.played：true（当前 PcSystemBridge 仅记录日志）。
 
-6. POST /api/shizuku/exec（需要 token，能力 shizuku_exec，默认关闭）
-   - 参数：cmd（shell 命令字符串）；
-   - 先由 SecurityGuard 校验长度与危险命令黑名单，再检查 Shizuku 状态；
-   - 空命令返回 400 empty_command；
-   - 长度超过 4096 返回 400 command_too_long；
-   - 命中危险命令黑名单返回 403 dangerous_command；
-   - Shizuku 未就绪或调用异常返回 503 shizuku_not_ready / shizuku_error；
-   - 通过反射调用 Shizuku 私有静态方法 newProcess(String[],String[],String)，
-     以 sh -c 执行命令；
-   - stdout / stderr 分别由 daemon 线程读取，单流最多保留 64KB；
-   - 执行超过 10 秒强制 destroy/destroyForcibly 并返回 504 command_timeout；
-   - 成功返回 data：stdout、stderr、exitCode。
+  5. POST /api/vibrate
+     - 参数 milliseconds 必填，范围 0~60000；
+       缺失或非法返回 400 invalid_milliseconds；
+     - 调用 ISystemBridge.vibrate(milliseconds)；
+     - 返回 data.vibrated：true（当前 PcSystemBridge 仅记录日志）。
 
-7. POST /api/shutdown（需要 token）
-   - 成功返回 {"ok":true,"data":{"bye":true}}；
-   - 随后停止服务、关闭端口并移除前台通知。
+  6. POST /api/shutdown
+     - 返回 data.bye：true；
+     - 约 300ms 后 daemon 线程调用 stop() 关闭 HTTPS 服务并释放线程池。
+
+- 服务端通用状态码：
+  * 400：invalid_json / missing_path / missing_data / invalid_data /
+    missing_sound_id / invalid_milliseconds
+  * 401：unauthorized
+  * 404：not_found
+  * 405：method_not_allowed
+  * 413：payload_too_large
+  * 500：internal_error
 
 --------------------------------------------------------------------
-六、Shizuku 集成与四态状态机
+六、Token 与证书配置
 --------------------------------------------------------------------
-- 依赖：dev.rikka.shizuku:api:13.1.5 与
-  dev.rikka.shizuku:provider:13.1.5；
-  Manifest 显式声明 rikka.shizuku.ShizukuProvider，
-  authorities 为 ${applicationId}.shizuku
-  （即 com.hongzhong.shizukubridge.shizuku），
-  permission 为 android.permission.INTERACT_ACROSS_USERS_FULL。
-- 四态：
-  * not_installed：未检测到 Shizuku（包名 moe.shizuku.privileged.api
-    不存在且 isPreV11() 为 false）
-  * not_running：已安装但 binder 未运行
-  * no_permission：binder 可用但 checkSelfPermission 未授权
-  * ready：binder 可用且已授权
-- 检测顺序：pingBinder() → checkSelfPermission() → 包安装状态。
-- 权限申请：
-  * 注册 Shizuku.OnRequestPermissionResultListener（请求码 4101）；
-  * 服务启动时若状态为 no_permission，调用 requestPermission()；
-  * 回调后 refresh() 更新状态；
-  * ShizukuHelper.release() 时移除该监听。
-- Binder 死亡监听：
-  * 在 ready / no_permission 状态下对 binder 调用 linkToDeath 注册
-    DeathRecipient；
-  * Binder 断开时状态置为 not_running，并发送通知
-    “Shizuku 已断开 / Shizuku 服务已断开，请重启 Shizuku 后再使用桥接服务”；
-  * 释放或重新绑定时调用 unlinkToDeath。
-- 所有 Shizuku API 调用均包裹 try-catch，异常写入 Log 并转换为
-  503 等可返回错误，不让异常穿透到服务或界面。
+1. 客户端 Token（TokenManager）
+   - 首次使用时使用 SecureRandom 生成 32 字节随机数；
+   - Base64 URL-safe、NO_WRAP、NO_PADDING 编码；
+   - 保存于 filesDir/token.txt，权限 600（Os.chmod 0x180；失败时回退
+     File.setReadable/setWritable）；
+   - 内存缓存于 @Volatile cachedToken，读取已有 token 时 trim 后复用；
+   - 若写入失败仍返回本次生成的 Token 供当前进程使用；
+   - 界面通过 TokenManager 读取同一 Token，默认脱敏显示前 4 位 +
+     **** + 后 4 位（长度 <= 8 时显示 ****）；
+   - 用户点击“复制 Token”或长按 Token 文本复制到系统剪贴板；
+   - 当前应用不再自行校验 Token，Token 校验由 ShizukuBridgeLib 服务端
+     使用 MessageDigest.isEqual 常量时间完成。
+2. 服务端 Token 来源优先级（BridgeServerConfig）
+   - JVM 系统属性 -Dshizukubridge.token=...
+   - 环境变量 SHIZUKUBRIDGE_TOKEN
+   - config/shizukubridge-lib.properties 的 token=...
+   - config/shizukubridge-token.txt 单行文本
+   - 尝试读取 /data/data/com.hongzhong.shizukubridge/files/token.txt
+   - 无 Token 时服务端不启动并记录日志；
+   - 端口来源：-Dshizukubridge.port、SHIZUKUBRIDGE_PORT、配置文件 port，
+     默认 47110（客户端固定 47110）。
+3. TLS 证书
+   - 服务端证书/密钥：ShizukuBridgeLib 的
+     src/main/resources/shizukubridge-lib/localhost.p12 与 localhost.cer，
+     服务端启动时从 classpath 加载，启用 TLSv1.2 / TLSv1.3；
+   - 客户端固定证书：ShizukuBridge 的
+     app/src/main/assets/shizukubridge_cert.der（与 localhost.cer 相同）；
+   - 双方证书 SHA-256 均为
+     E846F84183605E595227E098C7384E35557C28208014E9DEBBEA812FCCBC630E。
 
 --------------------------------------------------------------------
 七、安全机制
 --------------------------------------------------------------------
-1. Token
-   - 首次启动使用 SecureRandom 生成 32 字节随机数；
-   - Base64 URL-safe、NO_WRAP、NO_PADDING 编码后写入
-     filesDir/token.txt，权限 600（chmod 0x180，失败时回退
-     File.setReadable/setWritable）；
-   - 除 /api/hello 外所有接口必须携带 X-Bridge-Token 请求头；
-   - header 名称忽略大小写匹配；
-   - 使用 MessageDigest.isEqual() 做常量时间比较；
-   - 缺失或不匹配统一返回 401 {"ok":false,"error":"unauthorized"}。
-2. 能力白名单
-   - 保存在 SharedPreferences bridge_prefs，key 为 cap_<能力名>；
-   - 默认值：notify=true、vibrate=true、tts=false、clipboard=false、
-     shizuku_exec=false；
-   - 关闭的能力即使 token 正确也返回 403 capability_disabled，
-     并附带 capability 字段；
-   - 界面可实时切换，下一次请求立即生效。
-3. 限流
-   - 按 URI 做滑动窗口限流，每 URI 每 60 秒最多 120 次；
-   - 使用 ConcurrentHashMap<String, ArrayDeque<Long>> 记录时间戳；
-   - 超过限制返回 429 rate_limited 与 retryAfter（秒）。
-4. 命令注入防护
-   - SecurityGuard 对 /api/shizuku/exec 做长度与黑名单校验；
-   - 黑名单正则覆盖（忽略大小写）：
-     rm -rf、rm -r -f、mkfs、dd if=、重定向写入 /dev/、
-     reboot、shutdown、pm uninstall、settings put global、
-     am force-stop com.android.；
-   - 命中即返回 403 dangerous_command，不执行命令。
-5. 请求日志
-   - 全部 HTTP 请求都会记录到内存日志与 Log.d("ShizukuBridge", ...)；
-   - 仅保存：时间戳、uri、来源 IP、状态码、耗时（毫秒）；
-   - 不记录请求体、token 等敏感内容，不写磁盘文件。
+1. 传输安全
+   - 客户端目标固定为 https://127.0.0.1:47110；
+   - Manifest 设置 android:usesCleartextTraffic="false"；
+   - HttpsURLConnection 使用仅包含内置证书的 TrustManager，精确固定
+     服务端证书，防止被其他本地服务或错误证书冒充。
+2. Token 保护
+   - 32 字节 SecureRandom 随机 Token，文件权限 600；
+   - 请求头 X-Bridge-Token 携带 Token；
+   - 服务端对所有接口（包括 /api/hello）强制校验 Token，缺失或错误
+     返回 401 unauthorized，使用 MessageDigest.isEqual 常量时间比较；
+   - 服务端未配置 Token 时拒绝启动。
+3. 网络面控制
+   - 客户端不监听任何端口，减少 Android 侧攻击面；
+   - 服务端只绑定 127.0.0.1，不接受局域网连接；
+   - 仅接受 POST，请求体上限 1MB。
+4. 隐私与系统配置
+   - 请求日志仅保存时间戳、uri、来源 IP、状态码、耗时，不记录请求体
+     或 Token，不写磁盘；
+   - android:allowBackup="false"；
+   - android:hardwareAccelerated="false"；
+   - 外部签名 keystore 与密码不存入仓库。
 
 --------------------------------------------------------------------
 八、内存与资源管理
 --------------------------------------------------------------------
-- HTTP 线程池固定 2 个 daemon 线程，线程名前缀 bridge-http-，
-  服务停止时释放。
-- LogBuffer 使用内存中 ArrayDeque 环形缓冲，最多保存 20 条请求日志。
-- Service 单例与各 Helper 只持有 Application Context，不持有 Activity、
-  Bitmap 或大体积缓存。
+- BridgeService 健康检查使用单线程 ScheduledExecutorService，线程名
+  bridge-client-health，daemon 线程，停止时 shutdownNow 释放。
+- BridgeHttpClient 每次请求独立创建 HttpsURLConnection，finally 中断开。
+- LogBuffer 使用内存中 ArrayDeque 环形缓冲，最多保存 20 条请求日志，
+  仅记录时间、uri、来源 IP、状态码、耗时。
+- Service 单例状态与 Helper 只持有 Application Context，不持有
+  Activity、Bitmap 或大体积缓存。
 - BridgeService 实现 onTrimMemory：
   * 达到 TRIM_MEMORY_UI_HIDDEN 时清空请求日志；
-  * 达到 TRIM_MEMORY_BACKGROUND 时清空日志、释放 TTS 并触发 System.gc()。
-- TTS 仅在实际调用时懒加载，服务停止或内存回收时释放并支持之后重建。
-- Shizuku 权限监听与 binder 死亡监听在服务销毁时全部移除。
+  * 达到 TRIM_MEMORY_BACKGROUND 时清空日志并触发 System.gc()。
+- 界面在 onPause 时停止 1 秒周期刷新，onDestroy 时清理 Handler 回调。
 
 --------------------------------------------------------------------
 九、界面功能（MainActivity）
 --------------------------------------------------------------------
 - 纯平台 Activity（android.app.Activity），布局为 ScrollView + LinearLayout，
   关闭硬件加速，不使用 Compose / AndroidX UI。
+- 权限来源切换（Shizuku / Dhizuku 相互独立）：
+  * 状态卡片顶部“权限来源”提供水平 RadioGroup：Shizuku、Dhizuku；
+  * 选择持久化于 SharedPreferences bridge_ui_prefs 的 privilege_provider
+    （取值 shizuku / dhizuku，默认 shizuku），onResume 同步选中状态；
+  * 切换只改变状态探测与授权请求目标，不启动/停止 BridgeService，
+    也不改变 HTTPS Token、目标地址和 ShizukuBridgeLib 连接逻辑。
 - 状态卡片：
-  * Shizuku 四态显示不同颜色：ready 绿色、no_permission 橙色、
-    not_running 红色、not_installed 灰色；
-  * 显示服务运行状态与监听端口 127.0.0.1:port；
-  * Token 默认显示前 4 位 + **** + 后 4 位（长度 <=8 时显示 ****）；
-    点击眼睛图标显示/隐藏完整 Token；长按 Token 复制到剪贴板。
+  * 状态行标题按权限来源显示“Shizuku 状态”或“Dhizuku 状态”，通过
+    PrivilegeManager.detectState 展示四态（ShizukuHelper / DhizukuHelper）：
+    ready 绿色“就绪 (ready)”、no_permission 橙色“未授权 (no_permission)”、
+    not_running 红色（Shizuku 显示“未运行 (not_running)”，Dhizuku 显示
+    “未激活 (not_running)”）、not_installed 灰色“未安装 (not_installed)”；
+  * 状态行下方提示文案按来源说明当前状态与处理方式：
+    Shizuku 使用 ADB/root 权限模型；Dhizuku 使用 DeviceOwner 设备所有者模型，
+    未激活时提示在 Dhizuku 中完成激活；
+  * 仅当状态为 no_permission 时显示“请求 Shizuku 权限”/
+    “请求 Dhizuku 权限”按钮：
+    - Shizuku：ShizukuHelper.requestPermissionFromUi 调用
+      Shizuku.requestPermission(4101) 拉起 Shizuku 授权；
+    - Dhizuku：DhizukuHelper.requestPermission 调用
+      Dhizuku.requestPermission(DhizukuRequestPermissionListener) 拉起
+      Dhizuku 授权，回调切回主线程后 Toast 并刷新状态；
+  * “服务状态”显示客户端服务状态：未运行显示“已停止”（红色）；
+    运行中未连接显示“连接中...”或“未连接”（橙色）；已连接显示
+    “已连接”（绿色）；
+  * “服务地址”运行中显示 https://127.0.0.1:47110，未运行显示“未启动”；
+  * Token 默认脱敏显示，点击眼睛图标显示/隐藏完整 Token，长按 Token
+    复制到剪贴板。
 - 服务控制：
   * “启动服务”和“停止服务”按钮根据运行状态切换可见性；
   * 启动按钮发送 ACTION_WAKE 并调用 startForegroundService；
-  * 停止按钮发送 ACTION_STOP，异常时回退 stopService。
-- “复制唤醒 Intent 命令”按钮复制 adb 唤醒命令，命令中的包名为
-  com.hongzhong.shizukubridge：
-  adb shell am start-foreground-service -n
-  com.hongzhong.shizukubridge/.BridgeService -a
-  com.hongzhong.shizukubridge.action.WAKE
-- 能力开关列表：
-  * 根据 Capability 枚举动态生成行与 Switch；
-  * 开关状态读写 SharedPreferences；
-  * shizuku_exec 行额外显示红色警告“高危：允许远程执行 shell 命令”。
-- 最近日志：
+  * 停止按钮发送 ACTION_STOP 并调用 startService，异常时回退
+    stopService 并刷新状态。
+- 复制按钮：
+  * “复制 Token”复制 Token 到剪贴板，并 Toast 提示“Token 已复制，
+    可填入 ShizukuBridgeLib 配置”；
+  * “复制唤醒命令”复制 adb 唤醒命令：
+    adb shell am start-foreground-service -n
+    com.hongzhong.shizukubridge/.BridgeService -a
+    com.hongzhong.shizukubridge.action.WAKE
+- 最近请求日志：
   * 等宽字体 TextView 显示最近 20 条请求日志；
   * onResume 刷新并启动 1 秒周期刷新，onPause 停止；
   * 提供“清空”按钮调用 LogBuffer.clear()。
 - 通知权限：
   * Android 13+ 首次进入时动态申请 POST_NOTIFICATIONS；
-  * 使用 SharedPreferences 记录已询问状态；
+  * 使用 SharedPreferences bridge_ui_prefs 记录已询问状态；
   * 被拒绝时 Toast 提示“无法发送通知，桥接的 notify 能力将不可用”。
 
 --------------------------------------------------------------------
@@ -292,29 +353,38 @@ ShizukuBridge —— 当前代码功能总结
   * android.permission.FOREGROUND_SERVICE
   * android.permission.FOREGROUND_SERVICE_SPECIAL_USE
   * android.permission.POST_NOTIFICATIONS
-  * android.permission.INTERNET
+  * android.permission.INTERNET（HTTPS 客户端连接回环地址所需）
   * android.permission.RECEIVE_BOOT_COMPLETED
   * android.permission.VIBRATE
+  * com.rosan.dhizuku.permission.API（Dhizuku API 权限）
   * 合并 Shizuku Provider 自带的 moe.shizuku.manager.permission.API_V23
+- Android 11+ 包可见性 <queries>：
+  * <package android:name="com.rosan.dhizuku" />，用于检测 Dhizuku 是否安装；
+  * <provider android:authorities="com.rosan.dhizuku.server.provider" />，
+    用于 Dhizuku.init(context) 通过 ContentProvider 获取服务 Binder；
+  * intent action com.rosan.dhizuku.server.provider 与
+    com.rosan.dhizuku.action.request.permission，用于发现 Dhizuku Provider
+    与拉起授权界面。
 - application 属性：
-  * usesCleartextTraffic=true（允许 127.0.0.1 明文 HTTP）
+  * usesCleartextTraffic=false（禁止明文 HTTP）
   * allowBackup=false
   * hardwareAccelerated=false
 - 组件：
   * MainActivity：exported=true，MAIN / LAUNCHER；
   * BridgeService：exported=false，foregroundServiceType=specialUse，
-    stopWithTask=false，并声明 PROPERTY_SPECIAL_USE_FGS_SUBTYPE；
-  * BootReceiver：exported=true，监听 BOOT_COMPLETED；
+    stopWithTask=false，并声明 PROPERTY_SPECIAL_USE_FGS_SUBTYPE
+    属性文案（本地 HTTPS 客户端，携带共享 Token 连接本地
+    ShizukuBridgeLib 服务并监控连接）；
+  * BootReceiver：exported=true，监听 BOOT_COMPLETED，只发提示通知；
   * ShizukuProvider：authorities=${applicationId}.shizuku，
     exported=true，permission=INTERACT_ACROSS_USERS_FULL，
     multiprocess=false。
 - FCL 插件识别（原生库插件身份）：
-  * 在 `<application>` 下声明 5 个 meta-data：
-    FCLNativePlugin=true、des、environment（空串）、
-    minMCVer（空串）、maxMCVer（空串）；
+  * 在 <application> 下声明 5 个 meta-data：
+    FCLNativePlugin=true、des="ShizukuBridge 本地 HTTP 桥"、
+    environment=""、minMCVer=""、maxMCVer=""；
   * FCL 通过 queryIntentActivities(ACTION_MAIN, GET_META_DATA)
     扫描非系统应用，并按 FCLNativePlugin 将本应用列为“原生库插件”；
-  * 不修改包名、applicationId、组件或 Kotlin 代码；
   * FCL 的插件开关只维护自身 disabledPlugins 禁用名单，
     不会 setComponentEnabledSetting、force-stop 或停止 BridgeService；
   * 本应用没有原生库，environment 为空，因此 Pojav 启动链路
@@ -322,11 +392,17 @@ ShizukuBridge —— 当前代码功能总结
 - 未声明 WAKE_LOCK 权限。
 - ProGuard/R8 keep 规则：
   * 保留 SourceFile / LineNumberTable；
-  * 保留 org.nanohttpd.**、moe.shizuku.** 等规范要求规则；
-  * 实际保留 fi.iki.elonen.NanoHTTPD 及其内部类；
-  * 实际保留 rikka.shizuku.Shizuku（含内部类）、ShizukuRemoteProcess、
-    ShizukuProvider（含内部类），确保反射调用 newProcess 不被裁剪或改名。
-- Release 构建启用 R8 代码压缩与资源压缩，APK 体积约 100KB。
+  * 保留 moe.shizuku.**（规范要求保留）；
+  * 保留 rikka.shizuku.Shizuku（含内部类）、ShizukuRemoteProcess、
+    ShizukuProvider（含内部类），确保 Shizuku 相关反射调用不被裁剪或改名；
+  * 保留 com.rosan.dhizuku.**，确保 Dhizuku AIDL、Binder 代理与
+    DhizukuRequestPermissionListener 回调在 R8 压缩后仍可跨进程通信；
+  * dontwarn android.app.ActivityThread（Dhizuku 无参 init() 引用）与
+    androidx.annotation.**（Dhizuku 类上的编译期注解）。
+- 资源与资产：
+  * assets/shizukubridge_cert.der 随 APK 打包，用于 HTTPS 证书固定；
+  * Release 构建启用 R8 代码压缩与资源压缩，接入 Dhizuku 后已签名
+    发行包体积约 69KB。
 
 --------------------------------------------------------------------
 十一、主要文件与职责
@@ -334,29 +410,37 @@ ShizukuBridge —— 当前代码功能总结
 根目录：
 - settings.gradle.kts          项目名与仓库、模块声明
 - build.gradle.kts             AGP 8.7.3 与 Kotlin 2.0.21 插件版本
-- gradle.properties            JVM 内存、AndroidX、R 类非传递配置
+- gradle.properties            JVM 内存、AndroidX、R 类非传递配置、
+                               Termux aapt2 覆盖
 - gradlew / gradlew.bat        Gradle Wrapper 启动脚本
 - gradle/wrapper/*             Gradle 8.9 Wrapper 配置与 jar
 - .gitignore                   构建产物与 IDE 配置忽略规则
-- app/build.gradle.kts         模块配置（包名、SDK、签名外构建类型、依赖）
+- app/build.gradle.kts         模块配置（包名、SDK、buildToolsVersion、
+                              外部 release 签名、依赖）
 - app/proguard-rules.pro       R8 / ProGuard keep 规则
+- README.md                    项目说明与构建/使用文档
+- FEATURES.md                  本文件：功能与验收要点
 
 app/src/main/：
-- AndroidManifest.xml          权限、Activity、Service、Receiver、Provider
+- AndroidManifest.xml          权限、Activity、Service、Receiver、Provider、
+                              Dhizuku queries、FCL 元数据、禁用明文流量
+- assets/shizukubridge_cert.der 固定信任的 ShizukuBridgeLib TLS 证书
 - java/com/hongzhong/shizukubridge/：
-  * MainActivity.kt            界面交互、状态刷新、Token 显示/复制、权限申请
-  * BridgeService.kt           前台服务生命周期、端口回退、空闲退出、清理
-  * BridgeHttpServer.kt        NanoHTTPD 子类、路由、鉴权、限流、JSON 响应
-  * CapabilityExecutor.kt      notify/vibrate/tts/clipboard/shizuku_exec 实现
-  * Capability.kt              能力枚举、默认值与 SharedPreferences 开关
-  * ShizukuHelper.kt           Shizuku 四态检测、权限监听、Binder 死亡监听、命令执行
-  * SecurityGuard.kt           命令长度与危险命令正则黑名单
-  * TokenManager.kt            SecureRandom Token 生成、600 权限保存与常量时间校验
-  * RateLimiter.kt             按 URI 的 120 次/分钟滑动窗口限流
-  * LogBuffer.kt               内存中 20 条请求日志环形缓冲
+  * MainActivity.kt            界面交互、权限来源切换、状态刷新、Token 显示/复制、日志展示
+  * BridgeService.kt           前台客户端服务生命周期、10 秒健康检查、清理
+  * BridgeHttpClient.kt        HttpsURLConnection、证书固定、Token 请求头、
+                               各 HTTPS 接口封装
+  * TokenManager.kt            SecureRandom Token 生成、600 权限保存与读取
   * NotificationHelper.kt      通知通道、前台通知、普通通知与剪贴板降级通知
-  * BootReceiver.kt            开机提示“桥接未运行”，不启动服务
-- res/layout/activity_main.xml 主界面：状态卡片、控制按钮、能力列表、日志区
+  * LogBuffer.kt               内存中 20 条请求日志环形缓冲
+  * BootReceiver.kt            开机提示“客户端未运行”，不启动服务
+  * PrivilegeManager.kt        权限来源枚举、四态枚举、Shizuku/Dhizuku 选择持久化与状态分发
+  * ShizukuHelper.kt           Shizuku 四态检测与 UI 授权请求（MainActivity 使用）；
+                               其余权限监听/命令执行等历史辅助代码当前未接入
+  * DhizukuHelper.kt           Dhizuku 安装/激活/授权四态检测与授权请求回调（独立于 Shizuku）
+  * Capability.kt / CapabilityExecutor.kt / SecurityGuard.kt /
+    RateLimiter.kt             旧服务端能力模块源码，当前客户端链路未调用
+- res/layout/activity_main.xml 主界面：权限来源切换、状态卡片、Token 区、控制按钮、日志区
 - res/drawable/：
   * bg_card.xml                卡片圆角/描边背景
   * ic_eye.xml / ic_eye_off.xml Token 显示/隐藏图标
@@ -370,21 +454,45 @@ app/src/main/：
 --------------------------------------------------------------------
 十二、当前验收要点与自测
 --------------------------------------------------------------------
+已完成的构建与测试：
+- ShizukuBridgeLib：./gradlew build 通过（BUILD SUCCESSFUL）；
+- ShizukuBridgeLib HTTPS 冒烟测试通过，覆盖：Token 鉴权 401、GET 405、
+  未知路径 404、非法 JSON 400、Base64 校验、文件读写/自动建目录/覆盖
+  截断、缺失文件返回 null、提示音、震动参数校验、/api/shutdown 停止服务；
+- ShizukuBridge：接入 Dhizuku 后 ./gradlew assembleDebug assembleRelease 通过；
+- Release 已使用 ~/.android-keystores/shizukubridge/ 下签名文件完成签名，
+  apksigner verify 通过（APK Signature Scheme v2），签名证书 SHA-256 为
+  69bd0c18bc200000cba8aac3c50e0a339cf1259393f2219dbd5bf58a5ca2f67e；
+  Release 体积约 69KB；
+- 已确认 Debug 与 Release APK 内均包含 assets/shizukubridge_cert.der，
+  合并 Manifest 包含 com.rosan.dhizuku.permission.API 与 Dhizuku queries，
+  Release classes.dex 保留 com.rosan.dhizuku AIDL/回调类与 DhizukuHelper；
+- 服务端证书与客户端固定证书 SHA-256 一致：
+  E846F84183605E595227E098C7384E35557C28208014E9DEBBEA812FCCBC630E。
+
+当前架构验收要点：
 - 应用包名为 com.hongzhong.shizukubridge，APK 内 Manifest 与代码包一致；
 - ShizukuProvider authority 为 com.hongzhong.shizukubridge.shizuku；
 - 界面唤醒命令与 Service Action 使用 com.hongzhong.shizukubridge 前缀；
-- Debug 与 Release 构建通过，Release 开启 R8 与资源压缩；
-- 首次打开界面生成 token.txt（600）与动态端口 port.txt（600）；
-- /api/hello 无需 token，返回 version、小写 Shizuku 四态与已开启能力；
-- 未带 token 或 token 错误返回 401 unauthorized；
-- 默认能力 notify/vibrate 可用，tts/clipboard/shizuku_exec 关闭返回
-  403 capability_disabled；
-- 同一 URI 每分钟第 121 次请求返回 429 rate_limited；
-- 危险命令命中黑名单返回 403 dangerous_command，超长返回 400，
-  执行超过 10 秒返回 504 command_timeout；
-- Android 13+ 剪贴板不可直接写入时降级通知并返回 degraded=notification；
-- 空闲超过 45 秒服务自动停止并移除前台通知；
-- /api/shutdown 返回 bye=true 后服务停止、端口关闭；
-- BOOT_COMPLETED 只发提示通知，不启动 BridgeService。
+- Debug 与 Release 构建通过，Release 开启 R8 与资源压缩并带签名；
+- 应用启动后不监听任何本地 HTTP/HTTPS 端口，不生成 port.txt；
+- 首次打开界面或启动服务生成 token.txt（权限 600）；
+- 客户端前台服务启动后请求 https://127.0.0.1:47110/api/hello，并携带
+  X-Bridge-Token；服务端未启动、Token 错误或证书不匹配时显示未连接；
+- 服务端启动且 Token 匹配时显示“已连接”，日志记录 /api/hello 200；
+- 点击“停止服务”后前台通知移除、服务停止，不再执行健康检查；
+- 界面可显示/隐藏并复制 Token，可复制唤醒命令；
+- 界面“权限来源”可在 Shizuku / Dhizuku 间切换，选择保存于
+  bridge_ui_prefs 的 privilege_provider，重建界面/重启应用后保持；
+- 选择 Shizuku 时显示 Shizuku 四态；选择 Dhizuku 时独立检测 Dhizuku：
+  未安装→not_installed；已安装但未激活为设备所有者或服务不可达→
+  not_running；已连接但未授权→no_permission；已授权→ready；
+  两种来源的异常均被捕获并降级为可展示状态，不导致应用崩溃；
+- 状态为 no_permission 时显示请求权限按钮，分别拉起 Shizuku 或 Dhizuku
+  授权流程；Dhizuku 回调结果切回主线程刷新状态并 Toast 提示；
+- 切换权限来源不会停止/重启 BridgeService，不影响 HTTPS 连接、Token、
+  请求日志与 ShizukuBridgeLib 服务端；
+- BOOT_COMPLETED 只发提示通知，不启动 BridgeService；
 - FCL 设置→插件管理可看到 ShizukuBridge，类型显示为原生库插件，
-  开关可切换；关闭后桥后台服务仍按原有逻辑独立运行。
+  开关可切换；关闭后客户端后台服务仍按原有逻辑独立运行；
+- HTTPS 服务端接口行为与 Token 校验详见 ShizukuBridgeLib 文档及冒烟测试。

@@ -9,13 +9,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
 
-enum class ShizukuState(val apiValue: String) {
-    NOT_INSTALLED("not_installed"),
-    NOT_RUNNING("not_running"),
-    NO_PERMISSION("no_permission"),
-    READY("ready")
-}
-
 sealed class ShellResult {
     data class Success(
         val stdout: String,
@@ -269,7 +262,7 @@ class ShizukuHelper(context: Context) {
         private const val MAX_OUTPUT_BYTES = 64 * 1024
 
         /** 无副作用的状态探测，供 Activity 刷新界面使用。 */
-        fun detectState(context: Context): ShizukuState {
+        fun detectState(context: Context): PrivilegeState {
             val ping = try {
                 Shizuku.pingBinder()
             } catch (t: Throwable) {
@@ -301,7 +294,19 @@ class ShizukuHelper(context: Context) {
                 Log.w(TAG, "检测 Shizuku 安装状态失败", t)
                 false
             }
-            return if (installed) ShizukuState.NOT_RUNNING else ShizukuState.NOT_INSTALLED
+            return if (installed) PrivilegeState.NOT_RUNNING else PrivilegeState.NOT_INSTALLED
+        }
+
+        /** 供界面按钮直接发起 Shizuku 授权请求；返回是否成功拉起请求。 */
+        fun requestPermissionFromUi(context: Context): Boolean {
+            if (detectState(context) != PrivilegeState.NO_PERMISSION) return false
+            return try {
+                Shizuku.requestPermission(PERMISSION_REQUEST_CODE)
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "请求 Shizuku 权限失败", t)
+                false
+            }
         }
 
         private fun copyStream(input: InputStream, output: LimitedByteArrayOutputStream) {

@@ -1,7 +1,13 @@
 <resources>
     <string name="app_name">ShizukuBridge</string>
     <string name="token_label">Token</string>
-    <string name="token_hint">点击眼睛显示/隐藏，长按复制</string>
+    <string name="token_hint">点击眼睛显示/隐藏，长按或点击下方按钮复制</string>
     <string name="service_running">运行中</string>
     <string name="service_stopped">已停止</string>
+    <string name="privilege_provider_label">权限来源</string>
+    <string name="provider_shizuku">Shizuku</string>
+    <string name="provider_dhizuku">Dhizuku</string>
+    <string name="status_shizuku">Shizuku 状态</string>
+    <string name="request_shizuku_permission">请求 Shizuku 权限</string>
+    <string name="request_dhizuku_permission">请求 Dhizuku 权限</string>
 </resources>

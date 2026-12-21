@@ -1,0 +1,283 @@
+# ShizukuBridge
+
+> 为 Minecraft Java 版模组打造的 Android 侧本地 HTTPS 桥接客户端：与 `ShizukuBridgeLib` 本地 HTTPS 服务配合，通过回环 TLS 与共享 Token 提供受鉴权的系统桥接能力。
+
+[![Platform](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?logo=android&logoColor=white)](#环境要求)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
+## 目录
+
+- [简介](#简介)
+- [特性](#特性)
+- [工作原理](#工作原理)
+- [环境要求](#环境要求)
+- [构建与签名](#构建与签名)
+- [使用](#使用)
+- [HTTPS 接口](#https-接口)
+- [Shizuku 与 Dhizuku 集成](#shizuku-与-dhizuku-集成)
+- [安全机制](#安全机制)
+- [项目结构](#项目结构)
+- [文档与协议](#文档与协议)
+- [参与贡献](#参与贡献)
+- [许可证](#许可证)
+
+## 简介
+
+Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在独立的 JVM 中，无法直接访问 Android 系统能力。现在由 **`ShizukuBridgeLib`** 在 Minecraft 进程中启动本地 HTTPS 服务（默认 `127.0.0.1:47110`），**`ShizukuBridge`** 则作为 Android 侧 HTTPS 客户端连接该服务并携带共享 Token 进行鉴权。
+
+- 包名：`com.hongzhong.shizukubridge`
+- 当前版本：`1.0.0`（versionCode 1）
+- 技术栈：Kotlin 2.0.21 · 传统 View + XML · Android 内置 `HttpsURLConnection` / `org.json` · Shizuku 13.1.5 · Dhizuku API 2.5.4
+- 网络角色：**仅作为 HTTPS 客户端**，不再在 Android 侧监听 HTTP/HTTPS 端口
+- 体积小巧：无 AndroidX UI、无 Compose、无 OkHttp、无 NanoHTTPD、无 Gson
+
+## 特性
+
+- **HTTPS 客户端**：固定连接 `https://127.0.0.1:47110`，仅发送 `POST` JSON 请求。
+- **证书固定**：使用随 APK 打包的 `assets/shizukubridge_cert.der` 精确信任 `ShizukuBridgeLib` 的自签名证书，不信任系统其他 CA。
+- **共享 Token 鉴权**：应用使用 `SecureRandom` 生成 32 字节 Token，保存于 `files/token.txt`（权限 `600`），所有请求自动携带 `X-Bridge-Token`；Token 由用户在应用界面复制并配置给 `ShizukuBridgeLib`。
+- **前台客户端服务**：`BridgeService` 每 10 秒携带 Token 调用 `POST /api/hello` 检查与 `ShizukuBridgeLib` 服务的连通性，界面实时显示连接状态。
+- **仅本机通信**：目标固定为回环地址 `127.0.0.1`，关闭明文流量（`usesCleartextTraffic="false"`）。
+- **Token 界面管理**：默认脱敏显示 Token，支持点击眼睛图标显示/隐藏、长按复制及「复制 Token」按钮。
+- **低内存占用**：单线程 daemon 健康检查调度器、20 条内存环形请求日志，不写请求日志文件。
+- **Shizuku / Dhizuku 权限状态与切换**：界面顶部可在 Shizuku（ADB/root 模型）与 Dhizuku（DeviceOwner 设备所有者模型）间切换并记住选择；独立检测各自四态，未授权时可直接发起对应授权请求。两种权限来源相互独立，切换不影响 HTTPS 客户端服务与 Token。
+- **FCL 原生库插件识别**：Manifest 声明 `FCLNativePlugin` 元数据，可在 FCL 插件管理中被识别；不注入环境变量、不启动或停止本服务。
+- **外部签名配置**：Release 构建在构建时从 `~/.android-keystores/shizukubridge/` 读取 keystore 与密码文件，不在仓库保存密钥。
+
+## 工作原理
+
+```text
+ShizukuBridge Android 应用（HTTPS 客户端，不监听端口）
+        │  POST https://127.0.0.1:47110/api/...
+        │  X-Bridge-Token: <ShizukuBridge 应用提供的 Token>
+        │  TLS + 固定证书校验（assets/shizukubridge_cert.der）
+        ▼
+ShizukuBridgeLib（Minecraft 进程内本地 HTTPS 服务端）
+        │  先读取请求体 → Token 鉴权 → 路由 → 统一 JSON 响应
+        ├──▶ /api/hello           服务与平台状态
+        ├──▶ /api/readFile        文件读取
+        ├──▶ /api/writeFile       文件写入
+        ├──▶ /api/playSystemSound 系统提示音
+        ├──▶ /api/vibrate         震动
+        └──▶ /api/shutdown        停止本地 HTTPS 服务
+```
+
+1. 安装并打开 **ShizukuBridge**，应用生成并保存 Token，点击「复制 Token」。
+2. 将 Token 配置到 Minecraft 实例的 `ShizukuBridgeLib` 配置中并启动游戏，由 `ShizukuBridgeLib` 在 `127.0.0.1:47110` 启动 HTTPS 服务。
+3. 在应用中点击「启动服务」，`BridgeService` 进入前台并立即调用 `/api/hello`，之后每 10 秒检查一次连接状态。
+4. 应用界面显示服务状态、目标地址 `https://127.0.0.1:47110` 与最近请求日志；`ShizukuBridge` 本身不会监听任何本地端口。
+
+## 环境要求
+
+| 项目 | 要求 |
+| --- | --- |
+| Android | 8.0（API 26）及以上，targetSdk 35 |
+| 构建 JDK | JDK 21（Termux 推荐 `$PREFIX/lib/jvm/java-21-openjdk`；字节码目标为 Java 17） |
+| 构建工具 | Gradle Wrapper 8.9、Android Gradle Plugin 8.7.3、Kotlin 2.0.21、Android SDK Platform 35、Build-Tools 35.0.0 |
+| 可选依赖 | [Shizuku](https://shizuku.rikka.app/) 应用（ADB/root 权限模型）与 [Dhizuku](https://github.com/iamr0s/Dhizuku) 应用（DeviceOwner 设备所有者模型）；相互独立，仅用于界面权限状态检测与授权请求 |
+| 配套服务端 | `ShizukuBridgeLib`（Fabric 1.21.1 / Java 21 模组，本地 HTTPS 服务端） |
+
+> Termux 环境使用系统原生 `aarch64` 的 `aapt2`。`gradle.properties` 已包含 `android.aapt2FromMavenOverride=/data/data/com.termux/files/usr/bin/aapt2`，`app/build.gradle.kts` 已指定 `buildToolsVersion = "35.0.0"`。
+
+## 构建与签名
+
+```bash
+export JAVA_HOME="$PREFIX/lib/jvm/java-21-openjdk"
+export PATH="$JAVA_HOME/bin:$PATH"
+export ANDROID_HOME=/data/data/com.termux/files/usr/tmp/opencode/android-sdk
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
+# Debug 构建
+./gradlew assembleDebug
+
+# Release 构建（R8 代码压缩 + 资源压缩 + 外部签名）
+./gradlew assembleRelease
+```
+
+产物位于：
+
+- Debug：`app/build/outputs/apk/debug/app-debug.apk`
+- Release：`app/build/outputs/apk/release/app-release.apk`（已签名）
+
+Release 签名在构建时读取以下外部文件，项目中不保存任何密钥或密码：
+
+- Keystore：`~/.android-keystores/shizukubridge/shizukubridge-release.p12`（PKCS12，别名 `shizukubridge`）
+- 密码文件：`~/.android-keystores/shizukubridge/keystore-password.txt`
+
+`app/build.gradle.kts` 仅在 keystore 与密码文件同时存在时启用 `release` 签名配置；缺失时 Release 产物为未签名 APK。可使用以下命令校验证书：
+
+```bash
+apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+```
+
+> 请勿提交 keystore、密码文件、`local.properties`、Token 文件或构建产物。
+
+## 使用
+
+1. 安装并打开 **ShizukuBridge**，应用会生成并保存 Token。
+2. 点击「复制 Token」，将其配置到 `ShizukuBridgeLib`：
+   - 新建 `config/shizukubridge-lib.properties`：
+
+     ```properties
+     port=47110
+     token=从 ShizukuBridge 应用复制的 Token
+     ```
+
+   - 也支持 `-Dshizukubridge.token=...`、环境变量 `SHIZUKUBRIDGE_TOKEN`、`config/shizukubridge-token.txt`，或尝试读取应用私有文件 `/data/data/com.hongzhong.shizukubridge/files/token.txt`。
+3. 启动 Minecraft，让 `ShizukuBridgeLib` 启动 `127.0.0.1:47110` 的 HTTPS 服务。
+4. 返回 **ShizukuBridge**，点击「启动服务」。界面显示「已连接」即表示 Token 校验通过且 HTTPS 服务可达。
+5. 点击「停止服务」可停止客户端前台服务；应用不会关闭 `ShizukuBridgeLib` 的服务端。
+
+**权限来源切换（可选）：** 状态卡片顶部「权限来源」可选择 `Shizuku` 或 `Dhizuku`，选择会保存到应用偏好并在重启后保持。选中来源显示对应四态与说明；当状态为 `no_permission` 时出现「请求 Shizuku 权限」/「请求 Dhizuku 权限」按钮。Dhizuku 需先在系统中安装并激活为设备所有者；切换来源不会启动、停止或改变本地 HTTPS 桥接连接。
+
+**唤醒客户端前台服务（adb）：**
+
+```bash
+adb shell am start-foreground-service -n \
+  com.hongzhong.shizukubridge/.BridgeService \
+  -a com.hongzhong.shizukubridge.action.WAKE
+```
+
+应用界面「复制唤醒命令」按钮可一键复制该命令。
+
+客户端处理的 Intent Action：`com.hongzhong.shizukubridge.action.WAKE` / `START`（启动客户端服务）与 `com.hongzhong.shizukubridge.action.STOP`（停止）。应用界面提供「启动服务」与「停止服务」按钮。
+
+> 端口固定为 `47110`：客户端不会探测其他端口；如需修改端口，需要同时调整 `ShizukuBridgeLib` 与客户端代码中的 `BridgeService.DEFAULT_PORT`。
+
+## HTTPS 接口
+
+当前客户端通过 `BridgeHttpClient` 封装以下 HTTPS 接口（服务端由 `ShizukuBridgeLib` 提供）：
+
+- 服务地址：`https://127.0.0.1:47110`
+- 请求方式：仅 `POST`，请求与响应均为 JSON
+- 鉴权请求头：`X-Bridge-Token: <token>`，**所有接口（包括 `/api/hello`）都必须携带**
+- 请求体上限：1 MiB，超出返回 `413 payload_too_large`
+- 统一响应格式：
+
+```json
+{ "ok": true, "data": { } }
+{ "ok": false, "error": "错误标识" }
+```
+
+| 接口 | 请求体 | 响应 `data` |
+| --- | --- | --- |
+| `POST /api/hello` | 可空或 `{}` | `version`、`service`、`port`、`android`、`windows` |
+| `POST /api/readFile` | `{"path":"..."}` | `content`：Base64 字符串；读取失败为 `null` |
+| `POST /api/writeFile` | `{"path":"...","data":"<Base64>"}` | `written`：布尔值（自动创建父目录、覆盖写入） |
+| `POST /api/playSystemSound` | `{"soundId":"..."}` | `played`：`true` |
+| `POST /api/vibrate` | `{"milliseconds":200}` | `vibrated`：`true`（0~60000 ms） |
+| `POST /api/shutdown` | `{}` | `bye`：`true`，约 300ms 后停止本地 HTTPS 服务 |
+
+当前 `BridgeService` 仅周期调用 `/api/hello` 检查连接；`BridgeHttpClient` 同时提供 `readFile` / `writeFile` / `playSystemSound` / `vibrate` / `shutdown` 方法供后续扩展使用。
+
+通用状态码：`400 invalid_json` / 参数错误、`401 unauthorized`、`404 not_found`、`405 method_not_allowed`、`413 payload_too_large`、`500 internal_error`。
+
+示例（使用 `ShizukuBridgeLib` 打包的证书校验服务端）：
+
+```bash
+curl --cacert ../ShizukuBridgeLib/src/main/resources/shizukubridge-lib/localhost.cer \
+  -X POST https://127.0.0.1:47110/api/hello \
+  -H "X-Bridge-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+## Shizuku 与 Dhizuku 集成
+
+两种权限来源完全独立：Shizuku 基于 ADB/root 权限模型，Dhizuku 基于 DeviceOwner（设备所有者）权限模型；界面同一时间只展示所选来源的状态。选择持久化于 `bridge_ui_prefs` 的 `privilege_provider`（`shizuku` / `dhizuku`，默认 `shizuku`），切换不会影响本地 HTTPS 桥接服务。
+
+### Shizuku
+
+- 依赖：`dev.rikka.shizuku:api:13.1.5` 与 `dev.rikka.shizuku:provider:13.1.5`
+- Manifest 注册 `rikka.shizuku.ShizukuProvider`，authority 为 `com.hongzhong.shizukubridge.shizuku`。
+- 界面通过 `ShizukuHelper.detectState()` 展示四态；`no_permission` 时可点击按钮调用 `Shizuku.requestPermission(4101)` 发起授权。
+
+### Dhizuku
+
+- 依赖：`io.github.iamr0s:Dhizuku-API:2.5.4`（2.6.0+ 要求 compileSdk 36/37，当前 SDK 为 android-35，因此固定 2.5.4）。
+- Manifest 声明 `com.rosan.dhizuku.permission.API`，并通过 `<queries>` 声明 Dhizuku 包名、Provider authority `com.rosan.dhizuku.server.provider` 与授权 Action `com.rosan.dhizuku.action.request.permission`（Android 11+ 包可见性）。
+- `DhizukuHelper.detectState()` 独立检测：未安装 → `not_installed`；已安装但未激活为设备所有者或服务不可达 → `not_running`（界面显示“未激活”）；已连接但未授权 → `no_permission`；已授权 → `ready`。
+- `no_permission` 时点击按钮调用 `Dhizuku.requestPermission(DhizukuRequestPermissionListener)`，结果回调切回主线程刷新状态并 Toast 提示。
+
+两种来源的四态对照：
+
+| 状态 | Shizuku 含义 | Dhizuku 含义 |
+| --- | --- | --- |
+| `not_installed` | 未安装 Shizuku | 未安装 Dhizuku |
+| `not_running` | 已安装但 Shizuku 服务未运行 | 已安装但未激活为设备所有者，或 Dhizuku 服务不可达 |
+| `no_permission` | Shizuku 正在运行但尚未授权本应用 | 已连接 Dhizuku 但尚未授权本应用 |
+| `ready` | 已就绪 | 已获得 DeviceOwner 共享权限 |
+
+> 当前客户端架构不再在 Android 侧暴露或执行 `shizuku_exec`；桥接能力接口统一由 `ShizukuBridgeLib` 提供。Dhizuku 支持仅为独立权限来源的检测与授权，不改变 `ShizukuBridgeLib`。
+
+## 安全机制
+
+| 机制 | 说明 |
+| --- | --- |
+| HTTPS 传输 | 客户端固定连接 `https://127.0.0.1:47110`，`usesCleartextTraffic="false"` |
+| 证书固定 | APK 内置 `assets/shizukubridge_cert.der`，仅信任与 `ShizukuBridgeLib` 打包证书一致的 TLS 证书（证书 SHA-256：`E846F84183605E595227E098C7384E35557C28208014E9DEBBEA812FCCBC630E`） |
+| Token 生成与保存 | `SecureRandom` 生成 32 字节随机 Token，Base64 URL-safe 无填充编码，保存于 `files/token.txt`，权限 `600` |
+| Token 鉴权 | 客户端所有请求自动携带 `X-Bridge-Token`；服务端使用 `MessageDigest.isEqual` 常量时间比较，缺失或错误返回 `401 unauthorized` |
+| 仅回环通信 | 客户端目标固定为 `127.0.0.1`，服务端仅绑定 `127.0.0.1` |
+| 仅 POST | 服务端所有接口仅接受 `POST`，其他方法返回 `405 method_not_allowed` |
+| 隐私日志 | 仅记录时间、路径、来源 IP、状态码与耗时，不记录请求体或 Token，且只保存在内存中 |
+| 禁止备份 | `android:allowBackup="false"` |
+| 外部签名 | keystore 与密码不进入仓库，仅在构建时从用户主目录读取 |
+| 权限来源隔离 | Shizuku / Dhizuku 检测与授权异常均被捕获降级，状态探测不持有 Activity；切换来源不影响 HTTPS 鉴权与服务生命周期 |
+
+## 项目结构
+
+```text
+ShizukuBridge/
+├── app/
+│   ├── build.gradle.kts                  # 模块配置、外部 release 签名、Termux buildTools
+│   ├── proguard-rules.pro                # R8 keep 规则
+│   └── src/main/
+│       ├── AndroidManifest.xml           # 权限、客户端前台服务、Dhizuku queries、FCL 元数据
+│       ├── assets/shizukubridge_cert.der # 固定信任的 ShizukuBridgeLib 证书
+│       ├── java/com/hongzhong/shizukubridge/
+│       │   ├── MainActivity.kt           # 界面、权限来源切换、状态刷新、Token 显示/复制、日志展示
+│       │   ├── BridgeService.kt          # HTTPS 客户端前台服务、10 秒健康检查
+│       │   ├── BridgeHttpClient.kt       # HttpsURLConnection、证书固定、Token 请求头
+│       │   ├── TokenManager.kt           # Token 生成、600 权限保存与读取
+│       │   ├── NotificationHelper.kt     # 通知通道与前台通知
+│       │   ├── LogBuffer.kt              # 内存环形请求日志（20 条）
+│       │   ├── BootReceiver.kt           # 开机提示客户端未运行，不自动启动服务
+│       │   ├── PrivilegeManager.kt       # 权限来源与四态定义、选择持久化、状态分发
+│       │   ├── ShizukuHelper.kt          # Shizuku 状态检测、UI 授权请求（及历史能力辅助代码）
+│       │   ├── DhizukuHelper.kt          # Dhizuku 状态检测与授权回调（DeviceOwner 权限模型）
+│       │   └── Capability*.kt / SecurityGuard.kt / RateLimiter.kt
+│       │                                 # 旧服务端能力模块源码，当前客户端链路未调用
+│       └── res/                          # 布局、图标、颜色、文案与主题
+├── gradle/wrapper/                       # Gradle Wrapper
+├── build.gradle.kts                      # AGP / Kotlin 插件版本
+├── settings.gradle.kts
+├── gradle.properties                     # JVM 内存、AndroidX、Termux aapt2 覆盖
+├── FEATURES.md                           # 详细功能与验收要点
+├── README.md                             # 项目说明
+├── LICENSE                               # Apache-2.0
+└── .gitignore
+```
+
+## 文档与协议
+
+- 更完整的功能说明、验收要点与实现细节见 [FEATURES.md](FEATURES.md)。
+- 服务端配置与接口说明见 [../ShizukuBridgeLib/README.md](../ShizukuBridgeLib/README.md)。
+- 本项目使用 [Apache License 2.0](LICENSE) 开源。
+
+## 参与贡献
+
+1. Fork 本仓库并创建特性分支：`git checkout -b feature/your-feature`
+2. 提交改动：`git commit -m "feat: ..."`
+3. 推送并发起 Pull Request。
+
+提交前请确保：`./gradlew assembleDebug` / `./gradlew assembleRelease` 构建通过，且不要提交任何 APK、签名密钥、密码文件、`local.properties` 或 Token 文件（`.gitignore` 已做屏蔽）。
+
+## 许可证
+
+本项目基于 [Apache License 2.0](LICENSE) 授权。
+
+---
+
+**免责声明**：本项目与 Mojang、Microsoft、Minecraft、Shizuku、PojavLauncher、FCL 等项目无隶属关系。使用本应用及配套 `ShizukuBridgeLib` 产生的一切后果由使用者自行承担。

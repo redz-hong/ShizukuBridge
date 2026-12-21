@@ -12,36 +12,39 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.ImageButton
-import android.widget.LinearLayout
-import android.widget.Switch
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 
 /**
- * 极简纯 View 界面：状态卡片、服务控制、能力开关与内存日志。
+ * 极简纯 View 界面：状态卡片、客户端服务控制、Token 展示与内存日志。
  * 关闭硬件加速（Manifest），不使用 Compose。
  */
 class MainActivity : Activity() {
 
-    private lateinit var statusShizuku: TextView
+    private lateinit var statusProviderLabel: TextView
+    private lateinit var statusProvider: TextView
+    private lateinit var providerHint: TextView
+    private lateinit var providerGroup: RadioGroup
+    private lateinit var requestPermissionButton: Button
     private lateinit var statusService: TextView
     private lateinit var statusPort: TextView
     private lateinit var tokenText: TextView
     private lateinit var eyeButton: ImageButton
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
+    private lateinit var copyTokenButton: Button
     private lateinit var copyWakeButton: Button
-    private lateinit var capabilityContainer: LinearLayout
     private lateinit var clearLogButton: Button
     private lateinit var logText: TextView
 
     private lateinit var token: String
     private var tokenVisible = false
     private var resumed = false
+    private var provider: PrivilegeProvider = PrivilegeProvider.SHIZUKU
 
     private val refreshHandler = Handler(Looper.getMainLooper())
     private val refreshRunnable = object : Runnable {
@@ -59,27 +62,55 @@ class MainActivity : Activity() {
 
         bindViews()
         token = TokenManager(filesDir).getToken()
-        buildCapabilityRows()
         setupListeners()
         renderToken()
         requestNotificationPermissionIfNeeded()
     }
 
     private fun bindViews() {
-        statusShizuku = findViewById(R.id.statusShizuku)
+        statusProviderLabel = findViewById(R.id.statusProviderLabel)
+        statusProvider = findViewById(R.id.statusProvider)
+        providerHint = findViewById(R.id.providerHint)
+        providerGroup = findViewById(R.id.providerGroup)
+        requestPermissionButton = findViewById(R.id.requestPermissionButton)
         statusService = findViewById(R.id.statusService)
         statusPort = findViewById(R.id.statusPort)
         tokenText = findViewById(R.id.tokenText)
         eyeButton = findViewById(R.id.eyeButton)
         startButton = findViewById(R.id.startButton)
         stopButton = findViewById(R.id.stopButton)
+        copyTokenButton = findViewById(R.id.copyTokenButton)
         copyWakeButton = findViewById(R.id.copyWakeButton)
-        capabilityContainer = findViewById(R.id.capabilityContainer)
         clearLogButton = findViewById(R.id.clearLogButton)
         logText = findViewById(R.id.logText)
+
+        provider = PrivilegeManager.getSelectedProvider(this)
+        providerGroup.check(if (provider == PrivilegeProvider.DHIZUKU) {
+            R.id.radioDhizuku
+        } else {
+            R.id.radioShizuku
+        })
     }
 
     private fun setupListeners() {
+        providerGroup.setOnCheckedChangeListener { _, checkedId ->
+            val selected = if (checkedId == R.id.radioDhizuku) {
+                PrivilegeProvider.DHIZUKU
+            } else {
+                PrivilegeProvider.SHIZUKU
+            }
+            if (selected != provider) {
+                provider = selected
+                PrivilegeManager.setSelectedProvider(this, selected)
+                refreshStatus()
+                Toast.makeText(this, "已切换到 ${selected.displayName} 权限", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        requestPermissionButton.setOnClickListener {
+            requestProviderPermission()
+        }
+
         eyeButton.setOnClickListener {
             tokenVisible = !tokenVisible
             renderToken()
@@ -98,80 +129,17 @@ class MainActivity : Activity() {
             stopBridgeService()
         }
 
+        copyTokenButton.setOnClickListener {
+            copyToClipboard("bridge_token", token, "Token 已复制，可填入 ShizukuBridgeLib 配置")
+        }
+
         copyWakeButton.setOnClickListener {
-            copyToClipboard("bridge_wake_command", WAKE_COMMAND, "已复制唤醒 Intent 命令")
+            copyToClipboard("bridge_wake_command", WAKE_COMMAND, "已复制唤醒客户端命令")
         }
 
         clearLogButton.setOnClickListener {
             LogBuffer.clear()
             refreshLogs()
-        }
-    }
-
-    private fun buildCapabilityRows() {
-        capabilityContainer.removeAllViews()
-        for ((index, capability) in Capability.entries.withIndex()) {
-            if (index > 0) {
-                val divider = View(this).apply {
-                    setBackgroundColor(Color.parseColor("#E0E0E0"))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(1)
-                    )
-                }
-                capabilityContainer.addView(divider)
-            }
-
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), dp(6), dp(10))
-            }
-
-            val textColumn = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f
-                )
-            }
-
-            val nameView = TextView(this).apply {
-                text = capability.displayName
-                textSize = 15f
-                setTextColor(Color.parseColor("#212121"))
-            }
-            textColumn.addView(nameView)
-
-            val descView = TextView(this).apply {
-                text = capability.description
-                textSize = 12f
-                setTextColor(Color.parseColor("#757575"))
-                setPadding(0, dp(2), 0, 0)
-            }
-            textColumn.addView(descView)
-
-            if (capability == Capability.SHIZUKU_EXEC) {
-                val warningView = TextView(this).apply {
-                    text = "高危：允许远程执行 shell 命令"
-                    textSize = 12f
-                    setTextColor(Color.parseColor("#C62828"))
-                    setPadding(0, dp(2), 0, 0)
-                }
-                textColumn.addView(warningView)
-            }
-
-            val toggle = Switch(this).apply {
-                isChecked = Capability.isEnabled(this@MainActivity, capability)
-                setOnCheckedChangeListener { _, checked ->
-                    Capability.setEnabled(this@MainActivity, capability, checked)
-                }
-            }
-
-            row.addView(textColumn)
-            row.addView(toggle)
-            capabilityContainer.addView(row)
         }
     }
 
@@ -197,7 +165,7 @@ class MainActivity : Activity() {
         ) {
             return
         }
-        val prefs = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+        val prefs = getSharedPreferences(PrivilegeManager.PREFS_NAME, MODE_PRIVATE)
         if (prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)) return
         prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
         requestPermissions(
@@ -228,6 +196,11 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        providerGroup.check(if (provider == PrivilegeProvider.DHIZUKU) {
+            R.id.radioDhizuku
+        } else {
+            R.id.radioShizuku
+        })
         renderToken()
         refreshStatus()
         refreshLogs()
@@ -247,40 +220,129 @@ class MainActivity : Activity() {
     }
 
     private fun refreshStatus() {
-        val state = ShizukuHelper.detectState(applicationContext)
+        val state = PrivilegeManager.detectState(applicationContext, provider)
+        statusProviderLabel.text = if (provider == PrivilegeProvider.DHIZUKU) {
+            "Dhizuku 状态"
+        } else {
+            "Shizuku 状态"
+        }
         when (state) {
-            ShizukuState.READY -> {
-                statusShizuku.text = "就绪 (ready)"
-                statusShizuku.setTextColor(Color.parseColor("#2E7D32"))
+            PrivilegeState.READY -> {
+                statusProvider.text = "就绪 (ready)"
+                statusProvider.setTextColor(Color.parseColor("#2E7D32"))
             }
-            ShizukuState.NO_PERMISSION -> {
-                statusShizuku.text = "未授权 (no_permission)"
-                statusShizuku.setTextColor(Color.parseColor("#EF6C00"))
+            PrivilegeState.NO_PERMISSION -> {
+                statusProvider.text = "未授权 (no_permission)"
+                statusProvider.setTextColor(Color.parseColor("#EF6C00"))
             }
-            ShizukuState.NOT_RUNNING -> {
-                statusShizuku.text = "未运行 (not_running)"
-                statusShizuku.setTextColor(Color.parseColor("#C62828"))
+            PrivilegeState.NOT_RUNNING -> {
+                statusProvider.text = if (provider == PrivilegeProvider.DHIZUKU) {
+                    "未激活 (not_running)"
+                } else {
+                    "未运行 (not_running)"
+                }
+                statusProvider.setTextColor(Color.parseColor("#C62828"))
             }
-            ShizukuState.NOT_INSTALLED -> {
-                statusShizuku.text = "未安装 (not_installed)"
-                statusShizuku.setTextColor(Color.parseColor("#757575"))
+            PrivilegeState.NOT_INSTALLED -> {
+                statusProvider.text = "未安装 (not_installed)"
+                statusProvider.setTextColor(Color.parseColor("#757575"))
             }
+        }
+        providerHint.text = buildProviderHint(state)
+
+        val canRequest = state == PrivilegeState.NO_PERMISSION
+        requestPermissionButton.visibility = if (canRequest) View.VISIBLE else View.GONE
+        if (canRequest) {
+            requestPermissionButton.text = getString(
+                if (provider == PrivilegeProvider.DHIZUKU) {
+                    R.string.request_dhizuku_permission
+                } else {
+                    R.string.request_shizuku_permission
+                }
+            )
         }
 
         val running = BridgeService.isRunning
         if (running) {
-            statusService.text = "运行中"
-            statusService.setTextColor(Color.parseColor("#2E7D32"))
-            val port = BridgeService.listeningPort
-            statusPort.text = if (port > 0) "127.0.0.1:$port" else "启动中..."
+            if (BridgeService.isConnected) {
+                statusService.text = "已连接"
+                statusService.setTextColor(Color.parseColor("#2E7D32"))
+            } else {
+                statusService.text = if (BridgeService.lastError.isBlank()) "连接中..." else "未连接"
+                statusService.setTextColor(Color.parseColor("#EF6C00"))
+            }
+            statusPort.text = BridgeService.TARGET_URL
         } else {
             statusService.text = "已停止"
             statusService.setTextColor(Color.parseColor("#C62828"))
-            statusPort.text = "未监听"
+            statusPort.text = "未启动"
         }
 
         startButton.visibility = if (running) View.GONE else View.VISIBLE
         stopButton.visibility = if (running) View.VISIBLE else View.GONE
+    }
+
+    private fun buildProviderHint(state: PrivilegeState): String {
+        return when (state) {
+            PrivilegeState.READY -> if (provider == PrivilegeProvider.DHIZUKU) {
+                "Dhizuku 权限已就绪（设备所有者模式）"
+            } else {
+                "Shizuku 权限已就绪（ADB/root 模式）"
+            }
+            PrivilegeState.NO_PERMISSION -> if (provider == PrivilegeProvider.DHIZUKU) {
+                "已连接 Dhizuku，请点击下方按钮请求授权"
+            } else {
+                "Shizuku 正在运行，请点击下方按钮请求授权"
+            }
+            PrivilegeState.NOT_RUNNING -> if (provider == PrivilegeProvider.DHIZUKU) {
+                "已安装 Dhizuku，但尚未激活为设备所有者或服务不可达，请在 Dhizuku 中完成激活"
+            } else {
+                "已安装 Shizuku，但服务未运行，请先启动 Shizuku"
+            }
+            PrivilegeState.NOT_INSTALLED -> if (provider == PrivilegeProvider.DHIZUKU) {
+                "未安装 Dhizuku，请先安装并激活为设备所有者"
+            } else {
+                "未安装 Shizuku，请先安装 Shizuku"
+            }
+        }
+    }
+
+    private fun requestProviderPermission() {
+        when (provider) {
+            PrivilegeProvider.SHIZUKU -> {
+                val started = ShizukuHelper.requestPermissionFromUi(applicationContext)
+                if (started) {
+                    Toast.makeText(
+                        this,
+                        "已请求 Shizuku 权限，请在弹窗中允许",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    refreshHandler.postDelayed({ refreshStatus() }, 500L)
+                } else {
+                    Toast.makeText(
+                        this,
+                        "无法请求 Shizuku 权限，请确认 Shizuku 正在运行",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    refreshStatus()
+                }
+            }
+            PrivilegeProvider.DHIZUKU -> {
+                DhizukuHelper.requestPermission(applicationContext) { granted ->
+                    if (isFinishing || isDestroyed) return@requestPermission
+                    Toast.makeText(
+                        this,
+                        if (granted) {
+                            "Dhizuku 权限已授予"
+                        } else {
+                            "Dhizuku 权限请求未完成或未授予"
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    refreshStatus()
+                }
+            }
+        }
     }
 
     private fun refreshLogs() {
@@ -294,7 +356,7 @@ class MainActivity : Activity() {
             startForegroundService(intent)
             refreshHandler.postDelayed({ refreshStatus() }, 300L)
         } catch (t: Throwable) {
-            Toast.makeText(this, "启动服务失败：${t.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "启动客户端失败：${t.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -323,12 +385,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density + 0.5f).toInt()
-    }
-
     companion object {
-        private const val UI_PREFS = "bridge_ui_prefs"
         private const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
         private const val REQUEST_NOTIFICATION_PERMISSION = 4201
         private const val REFRESH_INTERVAL_MILLIS = 1_000L
