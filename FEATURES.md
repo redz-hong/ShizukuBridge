@@ -12,7 +12,7 @@ ShizukuBridge —— 当前代码功能总结
   ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
-- 版本：versionName 1.0.0，versionCode 1
+- 版本：versionName 1.1.1，versionCode 3
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
 - 网络框架：Android 内置 HttpsURLConnection；JSON 使用 org.json；
@@ -359,6 +359,9 @@ ShizukuBridge —— 当前代码功能总结
   * com.rosan.dhizuku.permission.API（Dhizuku API 权限）
   * 合并 Shizuku Provider 自带的 moe.shizuku.manager.permission.API_V23
 - Android 11+ 包可见性 <queries>：
+  * <package android:name="moe.shizuku.privileged.api" />，用于检测已安装
+    Shizuku（即使 Shizuku 服务尚未启动，也能显示 not_running 而非
+    not_installed）；
   * <package android:name="com.rosan.dhizuku" />，用于检测 Dhizuku 是否安装；
   * <provider android:authorities="com.rosan.dhizuku.server.provider" />，
     用于 Dhizuku.init(context) 通过 ContentProvider 获取服务 Binder；
@@ -484,7 +487,9 @@ app/src/main/：
 - 界面可显示/隐藏并复制 Token，可复制唤醒命令；
 - 界面“权限来源”可在 Shizuku / Dhizuku 间切换，选择保存于
   bridge_ui_prefs 的 privilege_provider，重建界面/重启应用后保持；
-- 选择 Shizuku 时显示 Shizuku 四态；选择 Dhizuku 时独立检测 Dhizuku：
+- 选择 Shizuku 时显示 Shizuku 四态：手机已安装 Shizuku 但服务未启动时，
+  应显示“未运行 (not_running)”而非“未安装 (not_installed)”（Android 11+
+  需依赖 Manifest 中 Shizuku 包的 <queries> 声明）；选择 Dhizuku 时独立检测 Dhizuku：
   未安装→not_installed；已安装但未激活为设备所有者或服务不可达→
   not_running；已连接但未授权→no_permission；已授权→ready；
   两种来源的异常均被捕获并降级为可展示状态，不导致应用崩溃；

@@ -10,8 +10,10 @@
     <!-- Dhizuku API 权限（DeviceOwner 权限共享，与 Shizuku 独立） -->
     <uses-permission android:name="com.rosan.dhizuku.permission.API" />
 
-    <!-- Android 11+ 包可见性：Detect/Init/RequestPermission 需要看到 Dhizuku 包、Provider 与授权 Activity -->
+    <!-- Android 11+ 包可见性：未启动 Shizuku 服务时仍需识别已安装的 Shizuku 包 -->
+    <!-- 以及 Dhizuku 的包、Provider 与授权 Activity -->
     <queries>
+        <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.rosan.dhizuku" />
         <provider android:authorities="com.rosan.dhizuku.server.provider" />
         <intent>

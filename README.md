@@ -20,6 +20,7 @@
 - [项目结构](#项目结构)
 - [文档与协议](#文档与协议)
 - [参与贡献](#参与贡献)
+- [版本记录](#版本记录)
 - [许可证](#许可证)
 
 ## 简介
@@ -27,7 +28,7 @@
 Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在独立的 JVM 中，无法直接访问 Android 系统能力。现在由 **`ShizukuBridgeLib`** 在 Minecraft 进程中启动本地 HTTPS 服务（默认 `127.0.0.1:47110`），**`ShizukuBridge`** 则作为 Android 侧 HTTPS 客户端连接该服务并携带共享 Token 进行鉴权。
 
 - 包名：`com.hongzhong.shizukubridge`
-- 当前版本：`1.1.0`（versionCode 2）
+- 当前版本：`1.1.1`（versionCode 3）
 - 技术栈：Kotlin 2.0.21 · 传统 View + XML · Android 内置 `HttpsURLConnection` / `org.json` · Shizuku 13.1.5 · Dhizuku API 2.5.4
 - 网络角色：**仅作为 HTTPS 客户端**，不再在 Android 侧监听 HTTP/HTTPS 端口
 - 体积小巧：无 AndroidX UI、无 Compose、无 OkHttp、无 NanoHTTPD、无 Gson
@@ -191,6 +192,7 @@ curl --cacert ../ShizukuBridgeLib/src/main/resources/shizukubridge-lib/localhost
 
 - 依赖：`dev.rikka.shizuku:api:13.1.5` 与 `dev.rikka.shizuku:provider:13.1.5`
 - Manifest 注册 `rikka.shizuku.ShizukuProvider`，authority 为 `com.hongzhong.shizukubridge.shizuku`。
+- Manifest 通过 `<queries>` 声明 Shizuku 包名 `moe.shizuku.privileged.api`（Android 11+ 包可见性）；即使 Shizuku 服务尚未启动，也能正确识别“已安装未运行”，不再误报“未安装”。
 - 界面通过 `ShizukuHelper.detectState()` 展示四态；`no_permission` 时可点击按钮调用 `Shizuku.requestPermission(4101)` 发起授权。
 
 ### Dhizuku
@@ -273,6 +275,11 @@ ShizukuBridge/
 3. 推送并发起 Pull Request。
 
 提交前请确保：`./gradlew assembleDebug` / `./gradlew assembleRelease` 构建通过，且不要提交任何 APK、签名密钥、密码文件、`local.properties` 或 Token 文件（`.gitignore` 已做屏蔽）。
+
+## 版本记录
+
+- **1.1.1**（versionCode 3）：修复 Android 11+ 下已安装但未启动服务的 Shizuku 被误判为“未安装”的问题；补充 Shizuku 包可见性声明。
+- **1.1.0**（versionCode 2）：新增 Dhizuku 权限来源支持与界面切换，同步文档。
 
 ## 许可证
 
