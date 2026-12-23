@@ -12,9 +12,11 @@ ShizukuBridge —— 当前代码功能总结
   ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
-- 版本：versionName 1.2.0，versionCode 4
+- 版本：versionName 1.2.1，versionCode 5
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
+- CI：.github/workflows/android-ci.yml（GitHub Actions，push/PR/手动触发，
+  JDK 21 + Android SDK 35，构建 Debug/Release 并上传 APK 产物）
 - 网络框架：Android 内置 HttpsURLConnection；JSON 使用 org.json；
   已移除 NanoHTTPD 2.3.1，不再在 Android 侧监听端口
 - 加密存储：Android Keystore 不可导出 AES-256-GCM 密钥加密 Token 文件；
@@ -347,6 +349,13 @@ ShizukuBridge —— 当前代码功能总结
     （取值 shizuku / dhizuku，默认 shizuku），onResume 同步选中状态；
   * 切换只改变状态探测与授权请求目标，不启动/停止 BridgeService，
     也不改变 HTTPS Token、目标地址和 ShizukuBridgeLib 连接逻辑。
+- 应用介绍弹窗：
+  * 界面右上角提供「应用介绍」按钮（introButton）；
+  * 点击使用平台 AlertDialog 展示 intro_message，内容包含：
+    客户端定位、HTTPS 证书固定与 TLS 1.2/1.3、Token 随机生成与
+    Android Keystore AES-256-GCM 加密保存、自启动与常驻通知守护、
+    Shizuku/Dhizuku 权限来源、不监听本地端口与日志仅存内存等说明；
+  * 弹窗末尾通过 PackageManager 动态读取并显示当前 versionName。
 - 状态卡片：
   * 状态行标题按权限来源显示“Shizuku 状态”或“Dhizuku 状态”，通过
     PrivilegeManager.detectState 展示四态（ShizukuHelper / DhizukuHelper）：
@@ -454,13 +463,16 @@ ShizukuBridge —— 当前代码功能总结
     androidx.annotation.**（Dhizuku 类上的编译期注解）。
 - 资源与资产：
   * assets/shizukubridge_cert.der 随 APK 打包，用于 HTTPS 证书固定；
-  * Release 构建启用 R8 代码压缩与资源压缩，v1.2.0 已签名
-    发行包体积约 74KB（75,340 字节）。
+  * Release 构建启用 R8 代码压缩与资源压缩，v1.2.1 已签名
+    发行包体积约 75KB（76,604 字节）。
 
 --------------------------------------------------------------------
 十一、主要文件与职责
 --------------------------------------------------------------------
 根目录：
+- .github/workflows/android-ci.yml  GitHub Actions CI：push/PR/手动触发，
+                                  安装 JDK 21 与 Android SDK 35，覆盖
+                                  aapt2 路径后构建 Debug/Release 并上传 APK
 - settings.gradle.kts          项目名与仓库、模块声明
 - build.gradle.kts             AGP 8.7.3 与 Kotlin 2.0.21 插件版本
 - gradle.properties            JVM 内存、AndroidX、R 类非传递配置、
@@ -513,14 +525,14 @@ app/src/main/：
 - ShizukuBridgeLib HTTPS 冒烟测试通过，覆盖：Token 鉴权 401、GET 405、
   未知路径 404、非法 JSON 400、Base64 校验、文件读写/自动建目录/覆盖
   截断、缺失文件返回 null、提示音、震动参数校验、/api/shutdown 停止服务；
-- ShizukuBridge：v1.2.0（versionCode 4）执行
+- ShizukuBridge：v1.2.1（versionCode 5）执行
   ./gradlew assembleDebug assembleRelease --console=plain --offline
   构建通过（BUILD SUCCESSFUL）；gradle.properties 配置
   android.builder.sdkDownload=false 避免配置阶段联网拉取 SDK 清单；
 - Release 已使用 ~/.android-keystores/shizukubridge/ 下签名文件完成签名，
   apksigner verify 通过（APK Signature Scheme v2），签名证书 SHA-256 为
   69bd0c18bc200000cba8aac3c50e0a339cf1259393f2219dbd5bf58a5ca2f67e；
-  Release 体积约 74KB（75,340 字节），Debug 约 903KB（924,297 字节）；
+  Release 体积约 75KB（76,604 字节），Debug 约 904KB（925,953 字节）；
 - 已确认 Debug 与 Release APK 内均包含 assets/shizukubridge_cert.der，
   合并 Manifest 包含 com.rosan.dhizuku.permission.API、Dhizuku queries、
   BootReceiver 的 BOOT_COMPLETED/QUICKBOOT_POWERON/MY_PACKAGE_REPLACED
@@ -554,6 +566,7 @@ app/src/main/：
   前台通知显示已连接；
 - 点击“停止服务”后前台通知移除、服务停止，不再执行健康检查；下次打开
   应用或重启后仍会自动启动；
+- 界面右上角显示「应用介绍」按钮，点击弹出应用介绍与当前版本号；
 - 界面可显示/隐藏并复制 Token，可复制唤醒命令；
 - 界面“权限来源”可在 Shizuku / Dhizuku 间切换，选择保存于
   bridge_ui_prefs 的 privilege_provider，重建界面/重启应用后保持；

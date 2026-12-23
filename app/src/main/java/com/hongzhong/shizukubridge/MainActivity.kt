@@ -2,6 +2,7 @@ package com.hongzhong.shizukubridge
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -25,6 +26,7 @@ import android.widget.Toast
  */
 class MainActivity : Activity() {
 
+    private lateinit var introButton: Button
     private lateinit var statusProviderLabel: TextView
     private lateinit var statusProvider: TextView
     private lateinit var providerHint: TextView
@@ -68,6 +70,7 @@ class MainActivity : Activity() {
     }
 
     private fun bindViews() {
+        introButton = findViewById(R.id.introButton)
         statusProviderLabel = findViewById(R.id.statusProviderLabel)
         statusProvider = findViewById(R.id.statusProvider)
         providerHint = findViewById(R.id.providerHint)
@@ -93,6 +96,10 @@ class MainActivity : Activity() {
     }
 
     private fun setupListeners() {
+        introButton.setOnClickListener {
+            showIntroDialog()
+        }
+
         providerGroup.setOnCheckedChangeListener { _, checkedId ->
             val selected = if (checkedId == R.id.radioDhizuku) {
                 PrivilegeProvider.DHIZUKU
@@ -375,6 +382,28 @@ class MainActivity : Activity() {
             } catch (_: Throwable) {
             }
             refreshStatus()
+        }
+    }
+
+    private fun showIntroDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.intro_title)
+            .setMessage(getString(R.string.intro_message, appVersionName()))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun appVersionName(): String {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            info.versionName ?: "1.2.1"
+        } catch (_: Throwable) {
+            "1.2.1"
         }
     }
 

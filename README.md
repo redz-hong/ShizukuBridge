@@ -12,6 +12,7 @@
 - [特性](#特性)
 - [工作原理](#工作原理)
 - [环境要求](#环境要求)
+- [持续集成（GitHub Actions）](#持续集成github-actions)
 - [构建与签名](#构建与签名)
 - [使用](#使用)
 - [HTTPS 接口](#https-接口)
@@ -28,7 +29,7 @@
 Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在独立的 JVM 中，无法直接访问 Android 系统能力。现在由 **`ShizukuBridgeLib`** 在 Minecraft 进程中启动本地 HTTPS 服务（默认 `127.0.0.1:47110`），**`ShizukuBridge`** 则作为 Android 侧 HTTPS 客户端连接该服务并携带共享 Token 进行鉴权。
 
 - 包名：`com.hongzhong.shizukubridge`
-- 当前版本：`1.2.0`（versionCode 4）
+- 当前版本：`1.2.1`（versionCode 5）
 - 技术栈：Kotlin 2.0.21 · 传统 View + XML · Android 内置 `HttpsURLConnection` / `org.json` / Android Keystore · Shizuku 13.1.5 · Dhizuku API 2.5.4
 - 网络角色：**仅作为 HTTPS 客户端**，不再在 Android 侧监听 HTTP/HTTPS 端口
 - 体积小巧：无 AndroidX UI、无 Compose、无 OkHttp、无 NanoHTTPD、无 Gson
@@ -41,6 +42,7 @@ Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在�
 - **自动启动与通知守护**：`BridgeService` 随应用启动、开机完成（`BOOT_COMPLETED` / 快速开机）及应用更新（`MY_PACKAGE_REPLACED`）自动启动，返回 `START_STICKY` 由系统保活；常驻前台通知实时显示与 `ShizukuBridgeLib` 的连接状态并可点击打开应用，无需手动点击启动。每 10 秒携带 Token 调用 `POST /api/hello` 检查连通性。
 - **仅本机通信**：目标固定为回环地址 `127.0.0.1`，关闭明文流量（`usesCleartextTraffic="false"`）。
 - **Token 界面管理**：默认脱敏显示 Token，支持点击眼睛图标显示/隐藏、长按复制及「复制 Token」按钮；仍保留手动「停止服务 / 启动服务」作为可选控制。
+- **应用介绍弹窗**：界面右上角提供「应用介绍」按钮，弹窗展示应用定位、HTTPS/Token 安全机制、自动启动与通知守护、Shizuku/Dhizuku 权限来源和当前版本号。
 - **低内存占用**：单线程 daemon 健康检查调度器、20 条内存环形请求日志，不写请求日志文件。
 - **Shizuku / Dhizuku 权限状态与切换**：界面顶部可在 Shizuku（ADB/root 模型）与 Dhizuku（DeviceOwner 设备所有者模型）间切换并记住选择；独立检测各自四态，未授权时可直接发起对应授权请求。两种权限来源相互独立，切换不影响 HTTPS 客户端服务与 Token。
 - **FCL 原生库插件识别**：Manifest 声明 `FCLNativePlugin` 元数据，可在 FCL 插件管理中被识别；不注入环境变量、不启动或停止本服务。
@@ -80,6 +82,15 @@ ShizukuBridgeLib（Minecraft 进程内本地 HTTPS 服务端）
 | 配套服务端 | `ShizukuBridgeLib`（Fabric 1.21.1 / Java 21 模组，本地 HTTPS 服务端） |
 
 > Termux 环境使用系统原生 `aarch64` 的 `aapt2`。`gradle.properties` 已包含 `android.aapt2FromMavenOverride=/data/data/com.termux/files/usr/bin/aapt2` 与 `android.builder.sdkDownload=false`（SDK 组件已预装时禁止 AGP 联网拉取清单），`app/build.gradle.kts` 已指定 `buildToolsVersion = "35.0.0"`。离线环境可在命令后加 `--offline`。
+
+## 持续集成（GitHub Actions）
+
+`.github/workflows/android-ci.yml` 在 `push`、`pull_request` 和手动触发时运行：
+
+- 使用 JDK 21（Temurin）与 Android SDK Platform 35 / Build-Tools 35.0.0；
+- 通过 `-Pandroid.aapt2FromMavenOverride=<CI 本机 aapt2 路径>` 覆盖 Termux 专用路径；
+- 执行 `./gradlew assembleDebug assembleRelease --console=plain --stacktrace`；
+- 上传 Debug APK 与 Release APK 为构建产物（CI 无外部 keystore 时 Release 为未签名包）。
 
 ## 构建与签名
 
@@ -241,6 +252,7 @@ curl --cacert ../ShizukuBridgeLib/src/main/resources/shizukubridge-lib/localhost
 
 ```text
 ShizukuBridge/
+├── .github/workflows/android-ci.yml        # GitHub Actions CI：JDK 21 + Android SDK 35 构建 Debug/Release 并上传产物
 ├── app/
 │   ├── build.gradle.kts                  # 模块配置、外部 release 签名、Termux buildTools
 │   ├── proguard-rules.pro                # R8 keep 规则
@@ -287,6 +299,7 @@ ShizukuBridge/
 
 ## 版本记录
 
+- **1.2.1**（versionCode 5）：界面右上角新增「应用介绍」按钮与介绍弹窗；新增 GitHub Actions 自动化 CI，构建 Debug/Release 并上传 APK 产物。
 - **1.2.0**（versionCode 4）：客户端前台服务改为应用启动/开机/更新后自动启动并由常驻通知守护后台进程、实时显示连接状态；修复旧版弱/非随机 Token 被沿用问题，Token 改为使用 Android Keystore AES-256-GCM 加密保存并自动迁移删除旧明文文件；加强 TLS 证书指纹/主机名校验并仅启用 TLS 1.2+。
 - **1.1.1**（versionCode 3）：修复 Android 11+ 下已安装但未启动服务的 Shizuku 被误判为“未安装”的问题；补充 Shizuku 包可见性声明。
 - **1.1.0**（versionCode 2）：新增 Dhizuku 权限来源支持与界面切换，同步文档。
