@@ -40,6 +40,19 @@ class BridgeHttpClient(
         val error: String? = null
     )
 
+    data class RemoteCommand(
+        val id: String,
+        val action: String,
+        val payload: JSONObject
+    )
+
+    data class PollResult(
+        val ok: Boolean,
+        val commands: List<RemoteCommand>,
+        val error: String? = null,
+        val status: Int = 200
+    )
+
     private val sslContext: SSLContext by lazy { buildPinnedSslContext() }
     private val tlsSocketFactory: SSLSocketFactory by lazy {
         Tls12PlusSocketFactory(sslContext.socketFactory)
@@ -76,14 +89,73 @@ class BridgeHttpClient(
         val payload = JSONObject().put("soundId", soundId)
         val result = post("/api/playSystemSound", payload)
         if (!isSuccessful(result)) return false
-        return parseData(result.body)?.optBoolean("played", false) == true
+        return parseData(result.body)?.optBoolean("queued", false) == true
     }
 
     fun vibrate(milliseconds: Long): Boolean {
         val payload = JSONObject().put("milliseconds", milliseconds)
         val result = post("/api/vibrate", payload)
         if (!isSuccessful(result)) return false
-        return parseData(result.body)?.optBoolean("vibrated", false) == true
+        return parseData(result.body)?.optBoolean("queued", false) == true
+    }
+
+    fun pollCommands(maxCommands: Int = DEFAULT_POLL_MAX): PollResult {
+        val payload = JSONObject().put("max", maxCommands)
+        val result = post("/api/commands/poll", payload)
+        if (!isSuccessful(result)) {
+            val parsedError = try {
+                JSONObject(result.body).optString("error", "").ifBlank { null }
+            } catch (_: Throwable) {
+                null
+            }
+            return PollResult(
+                ok = false,
+                commands = emptyList(),
+                error = parsedError ?: result.error ?: "HTTP ${result.status}",
+                status = result.status
+            )
+        }
+        val data = parseData(result.body)
+            ?: return PollResult(false, emptyList(), "invalid_response", result.status)
+        val array = data.optJSONArray("commands")
+            ?: return PollResult(true, emptyList(), null, result.status)
+        val commands = ArrayList<RemoteCommand>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val id = item.optString("id", "")
+            val action = item.optString("action", "")
+            if (id.isBlank() || action.isBlank()) continue
+            commands.add(
+                RemoteCommand(
+                    id = id,
+                    action = action,
+                    payload = item.optJSONObject("payload") ?: JSONObject()
+                )
+            )
+        }
+        return PollResult(true, commands, null, result.status)
+    }
+
+    fun reportCommandResult(
+        id: String,
+        ok: Boolean,
+        status: Int,
+        detail: String,
+        durationMs: Long
+    ): HttpResult {
+        val payload = JSONObject()
+            .put("id", id)
+            .put("ok", ok)
+            .put("status", status)
+            .put("detail", detail.take(MAX_DETAIL_CHARS))
+            .put("durationMs", durationMs.coerceAtLeast(0L))
+        val result = post("/api/commands/result", payload)
+        if (!isSuccessful(result)) return result
+        return if (parseData(result.body)?.optBoolean("recorded", false) == true) {
+            result
+        } else {
+            result.copy(ok = false, error = "result_not_recorded")
+        }
     }
 
     fun shutdown(): Boolean {
@@ -239,6 +311,8 @@ class BridgeHttpClient(
         private const val CERT_ALIAS = "shizukubridge"
         private const val CONNECT_TIMEOUT_MILLIS = 3_000
         private const val READ_TIMEOUT_MILLIS = 5_000
+        private const val DEFAULT_POLL_MAX = 16
+        private const val MAX_DETAIL_CHARS = 256
 
         // ShizukuBridgeLib 随包证书 SHA-256 指纹
         private val PINNED_CERT_SHA256 = "E846F84183605E595227E098C7384E35557C28208014E9DEBBEA812FCCBC630E"

@@ -29,7 +29,7 @@
 Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在独立的 JVM 中，无法直接访问 Android 系统能力。现在由 **`ShizukuBridgeLib`** 在 Minecraft 进程中启动本地 HTTPS 服务（默认 `127.0.0.1:47110`），**`ShizukuBridge`** 则作为 Android 侧 HTTPS 客户端连接该服务并携带共享 Token 进行鉴权。
 
 - 包名：`com.hongzhong.shizukubridge`
-- 当前版本：`1.2.1`（versionCode 5）
+- 当前版本：`1.2.2`（versionCode 6）
 - 技术栈：Kotlin 2.0.21 · 传统 View + XML · Android 内置 `HttpsURLConnection` / `org.json` / Android Keystore · Shizuku 13.1.5 · Dhizuku API 2.5.4
 - 网络角色：**仅作为 HTTPS 客户端**，不再在 Android 侧监听 HTTP/HTTPS 端口
 - 体积小巧：无 AndroidX UI、无 Compose、无 OkHttp、无 NanoHTTPD、无 Gson
@@ -40,6 +40,7 @@ Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在�
 - **证书固定**：使用随 APK 打包的 `assets/shizukubridge_cert.der` 精确信任 `ShizukuBridgeLib` 的自签名证书，不信任系统其他 CA；额外校验主机名与证书 SHA-256 指纹，并仅启用 TLS 1.2 / TLS 1.3。
 - **共享 Token 鉴权与加密保存**：应用使用 `SecureRandom` 生成 32 字节（256 位）Token，自动校验并轮换旧版弱/非随机 Token；Token 使用 Android Keystore 中不可导出的 AES-256-GCM 密钥加密保存于 `files/token.enc`（权限 `600`），旧版明文 `files/token.txt` 迁移后删除。所有请求自动携带 `X-Bridge-Token`；Token 由用户在应用界面复制并配置给 `ShizukuBridgeLib`。
 - **自动启动与通知守护**：`BridgeService` 随应用启动、开机完成（`BOOT_COMPLETED` / 快速开机）及应用更新（`MY_PACKAGE_REPLACED`）自动启动，返回 `START_STICKY` 由系统保活；常驻前台通知实时显示与 `ShizukuBridgeLib` 的连接状态并可点击打开应用，无需手动点击启动。每 10 秒携带 Token 调用 `POST /api/hello` 检查连通性。
+- **服务端命令本机执行**：每轮健康检查成功后调用 `POST /api/commands/poll` 拉取 `ShizukuBridgeLib` 下发的 `vibrate` / `playSystemSound` 命令，在 Android 设备上通过 `VibrationEffect` 震动或 `RingtoneManager`（失败回退 `ToneGenerator`）播放提示音，再调用 `POST /api/commands/result` 回传结果；执行记录（`/api/commands/vibrate`、`/api/commands/playSystemSound`）显示在应用最近日志中。
 - **仅本机通信**：目标固定为回环地址 `127.0.0.1`，关闭明文流量（`usesCleartextTraffic="false"`）。
 - **Token 界面管理**：默认脱敏显示 Token，支持点击眼睛图标显示/隐藏、长按复制及「复制 Token」按钮；仍保留手动「停止服务 / 启动服务」作为可选控制。
 - **应用介绍弹窗**：界面右上角提供「应用介绍」按钮，弹窗展示应用定位、HTTPS/Token 安全机制、自动启动与通知守护、Shizuku/Dhizuku 权限来源和当前版本号。
@@ -58,18 +59,20 @@ ShizukuBridge Android 应用（HTTPS 客户端，不监听端口）
         ▼
 ShizukuBridgeLib（Minecraft 进程内本地 HTTPS 服务端）
         │  先读取请求体 → Token 鉴权 → 路由 → 统一 JSON 响应
-        ├──▶ /api/hello           服务与平台状态
+        ├──▶ /api/hello           服务与平台状态（含命令队列数量）
         ├──▶ /api/readFile        文件读取
         ├──▶ /api/writeFile       文件写入
-        ├──▶ /api/playSystemSound 系统提示音
-        ├──▶ /api/vibrate         震动
+        ├──▶ /api/playSystemSound 提示音命令入队（由 Android 客户端执行）
+        ├──▶ /api/vibrate         震动命令入队（由 Android 客户端执行）
+        ├──▶ /api/commands/poll   拉取服务端下发的设备命令
+        ├──▶ /api/commands/result 回传设备命令执行结果
         └──▶ /api/shutdown        停止本地 HTTPS 服务
 ```
 
 1. 安装并打开 **ShizukuBridge**，应用自动生成/迁移 Token 并加密保存，同时自动启动客户端前台服务；应用界面「复制 Token」。
 2. 将 Token 配置到 Minecraft 实例的 `ShizukuBridgeLib` 配置中并启动游戏，由 `ShizukuBridgeLib` 在 `127.0.0.1:47110` 启动 HTTPS 服务。
-3. 打开 ShizukuBridge 后客户端服务自动进入前台并立即调用 `/api/hello`，之后每 10 秒检查一次连接状态；开机和应用更新后也会自动启动。
-4. 常驻通知显示客户端运行与连接状态，点击可打开应用；应用界面显示服务状态、目标地址 `https://127.0.0.1:47110` 与最近请求日志；`ShizukuBridge` 本身不会监听任何本地端口。
+3. 打开 ShizukuBridge 后客户端服务自动进入前台并立即调用 `/api/hello`，之后每 10 秒检查一次连接状态并轮询 `/api/commands/poll` 执行服务端下发的震动/提示音命令；开机和应用更新后也会自动启动。
+4. 常驻通知显示客户端运行与连接状态，点击可打开应用；应用界面显示服务状态、目标地址 `https://127.0.0.1:47110` 与最近请求日志；服务端执行 `/sbl vibrate` 或 `POST /api/vibrate` 后，客户端将在下一轮轮询中本机震动，日志新增 `/api/commands/vibrate ... HTTP 200` 记录；`ShizukuBridge` 本身不会监听任何本地端口。
 
 ## 环境要求
 
@@ -182,16 +185,18 @@ adb shell am start-foreground-service -n \
 
 | 接口 | 请求体 | 响应 `data` |
 | --- | --- | --- |
-| `POST /api/hello` | 可空或 `{}` | `version`、`service`、`port`、`android`、`windows` |
+| `POST /api/hello` | 可空或 `{}` | `version`、`service`、`port`、`android`、`windows`、`pendingCommands`、`inFlightCommands` |
 | `POST /api/readFile` | `{"path":"..."}` | `content`：Base64 字符串；读取失败为 `null` |
 | `POST /api/writeFile` | `{"path":"...","data":"<Base64>"}` | `written`：布尔值（自动创建父目录、覆盖写入） |
-| `POST /api/playSystemSound` | `{"soundId":"..."}` | `played`：`true` |
-| `POST /api/vibrate` | `{"milliseconds":200}` | `vibrated`：`true`（0~60000 ms） |
+| `POST /api/playSystemSound` | `{"soundId":"..."}` | `queued`：`true`、`commandId`、`soundId`（入队由 Android 客户端执行） |
+| `POST /api/vibrate` | `{"milliseconds":200}` | `queued`：`true`、`commandId`、`milliseconds`（0~60000 ms，入队由 Android 客户端执行） |
+| `POST /api/commands/poll` | `{}` 或 `{"max":16}` | `commands`：待执行命令数组，每项含 `id`、`action`、`payload`、`createdAtMillis` |
+| `POST /api/commands/result` | `{"id":"...","ok":true,"status":200,"detail":"...","durationMs":12}` | `recorded`：`true`、`id`、`action`、`ok`、`status` |
 | `POST /api/shutdown` | `{}` | `bye`：`true`，约 300ms 后停止本地 HTTPS 服务 |
 
-当前 `BridgeService` 仅周期调用 `/api/hello` 检查连接；`BridgeHttpClient` 同时提供 `readFile` / `writeFile` / `playSystemSound` / `vibrate` / `shutdown` 方法供后续扩展使用。
+`BridgeService` 每轮调用 `/api/hello` 检查连接，成功后调用 `/api/commands/poll` 拉取命令；`CapabilityExecutor.executeRemoteCommand()` 在本机执行 `vibrate`（检查 `cap_vibrate` 能力开关后使用 `VibrationEffect`）或 `playSystemSound`（`RingtoneManager`，失败回退 `ToneGenerator`），随后通过 `/api/commands/result` 回传结果并把执行记录写入内存日志（如 `/api/commands/vibrate`）。`BridgeHttpClient` 仍封装 `readFile` / `writeFile` / `playSystemSound` / `vibrate` / `shutdown` 等接口。
 
-通用状态码：`400 invalid_json` / 参数错误、`401 unauthorized`、`404 not_found`、`405 method_not_allowed`、`413 payload_too_large`、`500 internal_error`。
+通用状态码：`400 invalid_json` / 参数错误、`401 unauthorized`、`404 not_found` / `unknown_command`、`405 method_not_allowed`、`413 payload_too_large`、`500 internal_error`、`503 command_queue_full`。
 
 示例（使用 `ShizukuBridgeLib` 打包的证书校验服务端）：
 
@@ -299,6 +304,7 @@ ShizukuBridge/
 
 ## 版本记录
 
+- **1.2.2**（versionCode 6）：新增服务端到客户端命令轮询与执行链路；`BridgeService` 在健康检查后拉取 `vibrate` / `playSystemSound` 命令并在 Android 本机执行、回传结果，客户端日志显示 `/api/commands/vibrate` 等执行记录。
 - **1.2.1**（versionCode 5）：界面右上角新增「应用介绍」按钮与介绍弹窗；新增 GitHub Actions 自动化 CI，构建 Debug/Release 并上传 APK 产物。
 - **1.2.0**（versionCode 4）：客户端前台服务改为应用启动/开机/更新后自动启动并由常驻通知守护后台进程、实时显示连接状态；修复旧版弱/非随机 Token 被沿用问题，Token 改为使用 Android Keystore AES-256-GCM 加密保存并自动迁移删除旧明文文件；加强 TLS 证书指纹/主机名校验并仅启用 TLS 1.2+。
 - **1.1.1**（versionCode 3）：修复 Android 11+ 下已安装但未启动服务的 Shizuku 被误判为“未安装”的问题；补充 Shizuku 包可见性声明。

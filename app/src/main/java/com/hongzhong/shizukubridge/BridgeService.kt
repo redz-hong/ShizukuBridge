@@ -33,6 +33,8 @@ class BridgeService : Service() {
     private lateinit var tokenManager: TokenManager
     private lateinit var notificationHelper: NotificationHelper
     private lateinit var httpClient: BridgeHttpClient
+    private lateinit var shizukuHelper: ShizukuHelper
+    private lateinit var capabilityExecutor: CapabilityExecutor
 
     @Volatile
     private var healthExecutor: ScheduledExecutorService? = null
@@ -44,6 +46,8 @@ class BridgeService : Service() {
         tokenManager.getToken()
         notificationHelper = NotificationHelper(app)
         httpClient = BridgeHttpClient(app, tokenManager, DEFAULT_PORT)
+        shizukuHelper = ShizukuHelper(app)
+        capabilityExecutor = CapabilityExecutor(app, shizukuHelper, notificationHelper)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -117,6 +121,7 @@ class BridgeService : Service() {
                 if (!previousConnected) {
                     Log.i(TAG, "已连接 ShizukuBridgeLib HTTPS 服务：$TARGET_URL")
                 }
+                pollClientCommands()
             } else {
                 isConnected = false
                 lastError = "服务响应异常 (HTTP ${result.status})"
@@ -135,6 +140,87 @@ class BridgeService : Service() {
         if (previousConnected != isConnected) {
             notificationHelper.updateForegroundNotification(DEFAULT_PORT, isConnected)
         }
+    }
+
+    private fun pollClientCommands() {
+        val pollStartNanos = System.nanoTime()
+        val poll = try {
+            httpClient.pollCommands()
+        } catch (t: Throwable) {
+            Log.w(TAG, "拉取服务端命令异常", t)
+            return
+        }
+        val pollDurationMs = (System.nanoTime() - pollStartNanos) / 1_000_000L
+        if (!poll.ok) {
+            Log.w(TAG, "拉取服务端命令失败：${poll.error ?: "HTTP ${poll.status}"}")
+            if (poll.status != 0) {
+                LogBuffer.record("/api/commands/poll", HOST, poll.status, pollDurationMs)
+            }
+            return
+        }
+        for (command in poll.commands) {
+            executeRemoteCommand(command)
+        }
+    }
+
+    private fun executeRemoteCommand(command: BridgeHttpClient.RemoteCommand) {
+        if (!isRunning || shuttingDown.get()) return
+        val startNanos = System.nanoTime()
+        val result = try {
+            capabilityExecutor.executeRemoteCommand(command.action, command.payload)
+        } catch (t: Throwable) {
+            Log.w(TAG, "执行服务端命令异常 id=${command.id} action=${command.action}", t)
+            ExecResult(500, error = "execution_failed")
+        }
+        val durationMs = (System.nanoTime() - startNanos) / 1_000_000L
+        val ok = result.error == null && result.status in 200..299
+        val detail = result.error ?: result.data?.toString().orEmpty()
+        val actionName = sanitizeAction(command.action)
+        LogBuffer.record("/api/commands/$actionName", HOST, result.status, durationMs)
+        if (ok) {
+            Log.i(
+                TAG,
+                "服务端命令执行成功 id=${command.id} action=${command.action} " +
+                    "status=${result.status} duration=${durationMs}ms"
+            )
+        } else {
+            Log.w(
+                TAG,
+                "服务端命令执行失败 id=${command.id} action=${command.action} " +
+                    "status=${result.status} detail=$detail"
+            )
+        }
+
+        val reportStartNanos = System.nanoTime()
+        val report = try {
+            httpClient.reportCommandResult(
+                command.id,
+                ok,
+                result.status,
+                detail,
+                durationMs
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "回传命令结果异常 id=${command.id}", t)
+            null
+        }
+        val reportDurationMs = (System.nanoTime() - reportStartNanos) / 1_000_000L
+        if (report == null || !report.ok) {
+            val status = report?.status ?: 0
+            LogBuffer.record("/api/commands/result", HOST, status, reportDurationMs)
+            Log.w(
+                TAG,
+                "回传命令结果失败 id=${command.id} status=$status " +
+                    "error=${report?.error ?: "exception"}"
+            )
+        }
+    }
+
+    private fun sanitizeAction(action: String): String {
+        val filtered = action.take(32).map { ch ->
+            if (ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '.') ch else '_'
+        }.joinToString("")
+        return filtered.ifBlank { "unknown" }
     }
 
     private fun startForegroundSafely(): Boolean {
@@ -229,6 +315,14 @@ class BridgeService : Service() {
         try {
             val manager = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
             manager?.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {
+        }
+        try {
+            capabilityExecutor.release()
+        } catch (_: Throwable) {
+        }
+        try {
+            shizukuHelper.release()
         } catch (_: Throwable) {
         }
 

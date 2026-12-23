@@ -4,12 +4,18 @@ import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -41,6 +47,39 @@ class CapabilityExecutor(
 
     private val ttsLock = Any()
     private var ttsLatch: CountDownLatch? = null
+
+    @Volatile
+    private var activeRingtone: Ringtone? = null
+
+    @Volatile
+    private var activeToneGenerator: ToneGenerator? = null
+
+    /**
+     * 执行 ShizukuBridgeLib 下发的设备命令。
+     */
+    fun executeRemoteCommand(action: String, payload: JSONObject): ExecResult {
+        return when (action) {
+            "vibrate" -> {
+                if (!Capability.isEnabled(appContext, Capability.VIBRATE)) {
+                    return ExecResult(403, error = "capability_disabled")
+                }
+                val milliseconds = payload.optLong("milliseconds", -1L)
+                if (milliseconds < 0L || milliseconds > 60_000L) {
+                    return ExecResult(400, error = "invalid_milliseconds")
+                }
+                if (milliseconds == 0L) {
+                    return ExecResult(200, JSONObject().put("vibrated", false))
+                }
+                val body = JSONObject().put(
+                    "pattern",
+                    JSONArray().put(0L).put(milliseconds)
+                )
+                executeVibrate(body)
+            }
+            "playSystemSound" -> executePlaySystemSound(payload)
+            else -> ExecResult(400, error = "unsupported_action")
+        }
+    }
 
     fun executeNotify(body: JSONObject): ExecResult {
         val title = body.optString("title", "").ifBlank { "ShizukuBridge" }
@@ -92,6 +131,80 @@ class CapabilityExecutor(
         } catch (t: Throwable) {
             Log.w(TAG, "设备震动失败", t)
             ExecResult(403, error = "cannot_vibrate")
+        }
+    }
+
+    fun executePlaySystemSound(body: JSONObject): ExecResult {
+        val soundId = body.optString("soundId", "").trim()
+        if (soundId.isEmpty()) {
+            return ExecResult(400, error = "missing_sound_id")
+        }
+        return try {
+            if (playLocalSound(soundId)) {
+                ExecResult(
+                    200,
+                    JSONObject()
+                        .put("played", true)
+                        .put("soundId", soundId)
+                )
+            } else {
+                ExecResult(503, error = "sound_unavailable")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "播放提示音失败 soundId=$soundId", t)
+            ExecResult(503, error = "sound_unavailable")
+        }
+    }
+
+    private fun playLocalSound(soundId: String): Boolean {
+        val ringtoneType = when {
+            soundId.contains("alarm", ignoreCase = true) -> RingtoneManager.TYPE_ALARM
+            soundId.contains("ringtone", ignoreCase = true) ||
+                soundId.contains("ring", ignoreCase = true) -> RingtoneManager.TYPE_RINGTONE
+            else -> RingtoneManager.TYPE_NOTIFICATION
+        }
+        val uri = RingtoneManager.getDefaultUri(ringtoneType)
+        if (uri != null) {
+            try {
+                val ringtone = RingtoneManager.getRingtone(appContext, uri)
+                if (ringtone != null) {
+                    try {
+                        activeRingtone?.stop()
+                    } catch (_: Throwable) {
+                    }
+                    ringtone.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    ringtone.play()
+                    activeRingtone = ringtone
+                    return true
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Ringtone 播放失败，回退 ToneGenerator", t)
+            }
+        }
+
+        return try {
+            try {
+                activeToneGenerator?.release()
+            } catch (_: Throwable) {
+            }
+            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
+            val started = tone.startTone(ToneGenerator.TONE_PROP_BEEP, 300)
+            if (started) {
+                activeToneGenerator = tone
+                true
+            } else {
+                try {
+                    tone.release()
+                } catch (_: Throwable) {
+                }
+                false
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "ToneGenerator 播放失败", t)
+            false
         }
     }
 
@@ -305,6 +418,16 @@ class CapabilityExecutor(
 
     fun release() {
         releaseTts()
+        try {
+            activeRingtone?.stop()
+        } catch (_: Throwable) {
+        }
+        activeRingtone = null
+        try {
+            activeToneGenerator?.release()
+        } catch (_: Throwable) {
+        }
+        activeToneGenerator = null
     }
 
     companion object {
