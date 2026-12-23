@@ -3,6 +3,7 @@ package com.hongzhong.shizukubridge
 import android.app.NotificationManager
 import android.app.Service
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -19,8 +20,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * ShizukuBridge 客户端前台服务。
  *
- * 不再监听本地端口，而是作为 HTTPS 客户端连接 ShizukuBridgeLib 在
- * https://127.0.0.1:47110 启动的本地服务，并定期携带 Token 调用 /api/hello 检查连通性。
+ * - 不监听本地端口，作为 HTTPS 客户端连接 ShizukuBridgeLib 在
+ *   https://127.0.0.1:47110 启动的本地服务，并定期携带 Token 调用 /api/hello。
+ * - 由应用启动、开机广播、应用更新广播自动拉起；START_STICKY 由系统拉起，
+ *   通过常驻前台通知守护后台进程，并实时展示连接状态。
  */
 class BridgeService : Service() {
 
@@ -56,7 +59,8 @@ class BridgeService : Service() {
         }
 
         if (isRunning) {
-            return START_NOT_STICKY
+            notificationHelper.updateForegroundNotification(DEFAULT_PORT, isConnected)
+            return START_STICKY
         }
 
         if (!startForegroundSafely()) {
@@ -74,13 +78,19 @@ class BridgeService : Service() {
         }
         healthExecutor = executor
         executor.scheduleWithFixedDelay(
-            { checkConnection() },
+            {
+                try {
+                    checkConnection()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "健康检查执行异常", t)
+                }
+            },
             0L,
             HEALTH_CHECK_INTERVAL_SECONDS,
             TimeUnit.SECONDS
         )
         Log.i(TAG, "客户端服务已启动，目标 $TARGET_URL")
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun checkConnection() {
@@ -121,11 +131,18 @@ class BridgeService : Service() {
                 Log.w(TAG, "与 ShizukuBridgeLib 服务断开：$lastError")
             }
         }
+
+        if (previousConnected != isConnected) {
+            notificationHelper.updateForegroundNotification(DEFAULT_PORT, isConnected)
+        }
     }
 
     private fun startForegroundSafely(): Boolean {
         return try {
-            val notification = notificationHelper.buildForegroundNotification(DEFAULT_PORT)
+            val notification = notificationHelper.buildForegroundNotification(
+                DEFAULT_PORT,
+                isConnected
+            )
             val fgsType = if (Build.VERSION.SDK_INT >= 34) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             } else {
@@ -175,6 +192,11 @@ class BridgeService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "前台服务超时回调 startId=$startId fgsType=$fgsType，立即停止")
         shutdownService("fgs_timeout")
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "任务从最近任务移除，客户端前台服务继续运行")
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -228,6 +250,26 @@ class BridgeService : Service() {
         const val TARGET_URL = "https://$HOST:$DEFAULT_PORT"
 
         private const val HEALTH_CHECK_INTERVAL_SECONDS = 10L
+
+        /** 启动/唤醒客户端前台服务；应用启动、开机广播和应用更新广播都会调用。 */
+        fun start(context: Context): Boolean {
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, BridgeService::class.java)
+                .setAction(ACTION_WAKE)
+            return try {
+                appContext.startForegroundService(intent)
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "启动前台服务失败，尝试普通启动", t)
+                try {
+                    appContext.startService(intent)
+                    true
+                } catch (t2: Throwable) {
+                    Log.e(TAG, "启动客户端服务失败", t2)
+                    false
+                }
+            }
+        }
 
         /** 供 MainActivity 轮询读取；service 不持有 Activity 引用。 */
         @Volatile

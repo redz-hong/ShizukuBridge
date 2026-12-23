@@ -186,7 +186,7 @@ class MainActivity : Activity() {
             if (!granted) {
                 Toast.makeText(
                     this,
-                    "无法发送通知，桥接的 notify 能力将不可用",
+                    "未授予通知权限：常驻守护通知和桥接通知将无法显示",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -206,6 +206,9 @@ class MainActivity : Activity() {
         refreshLogs()
         refreshHandler.removeCallbacks(refreshRunnable)
         refreshHandler.postDelayed(refreshRunnable, REFRESH_INTERVAL_MILLIS)
+        if (!BridgeService.isRunning) {
+            startBridgeService()
+        }
     }
 
     override fun onPause() {

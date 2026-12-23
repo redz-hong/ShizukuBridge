@@ -175,6 +175,14 @@
                     android:textSize="14sp" />
             </LinearLayout>
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/service_autostart_hint"
+                android:textColor="@color/bridge_secondary"
+                android:textSize="11sp" />
+
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"

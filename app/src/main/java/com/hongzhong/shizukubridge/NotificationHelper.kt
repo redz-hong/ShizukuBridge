@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
@@ -32,8 +34,10 @@ class NotificationHelper(context: Context) {
             "桥接服务",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "ShizukuBridge 前台服务运行状态"
+            description = "ShizukuBridge 前台客户端服务运行状态（常驻通知守护后台进程）"
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
         notificationManager.createNotificationChannel(channel)
     }
@@ -44,21 +48,59 @@ class NotificationHelper(context: Context) {
             "桥接状态提示",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Shizuku 断开或开机提示"
+            description = "ShizukuBridge 状态提示"
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
     }
 
-    fun buildForegroundNotification(port: Int): Notification {
+    fun buildForegroundNotification(port: Int, connected: Boolean? = null): Notification {
         ensureServiceChannel()
-        return Notification.Builder(appContext, CHANNEL_SERVICE)
+        val stateText = when (connected) {
+            true -> "已连接 https://127.0.0.1:$port"
+            false -> "等待连接 https://127.0.0.1:$port"
+            else -> "连接 https://127.0.0.1:$port"
+        }
+        val builder = Notification.Builder(appContext, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_stat_bridge)
             .setContentTitle("ShizukuBridge 客户端正在运行")
-            .setContentText("连接 https://127.0.0.1:$port")
+            .setContentText(stateText)
+            .setContentIntent(openAppPendingIntent())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .build()
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
+    }
+
+    /** 更新正在运行的前台服务通知（连接状态变化时调用）。 */
+    fun updateForegroundNotification(port: Int, connected: Boolean) {
+        try {
+            notificationManager.notify(
+                FOREGROUND_NOTIFICATION_ID,
+                buildForegroundNotification(port, connected)
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "更新前台服务通知失败", t)
+        }
+    }
+
+    private fun openAppPendingIntent(): PendingIntent {
+        val intent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            appContext,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /**
@@ -115,7 +157,7 @@ class NotificationHelper(context: Context) {
         }
     }
 
-    /** 用于 Shizuku 断开、开机提示等状态通知。 */
+    /** 用于服务状态提示等通知。 */
     fun showStatusNotification(title: String, text: String): Boolean {
         if (!hasNotificationPermission()) return false
         ensureStatusChannel()
@@ -125,6 +167,7 @@ class NotificationHelper(context: Context) {
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))
+                .setContentIntent(openAppPendingIntent())
                 .setAutoCancel(true)
                 .build()
             notificationManager.notify(nextNotificationId.getAndIncrement(), notification)

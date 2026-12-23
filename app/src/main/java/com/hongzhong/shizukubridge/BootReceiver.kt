@@ -6,20 +6,36 @@ import android.content.Intent
 import android.util.Log
 
 /**
- * 仅用于在开机后提示用户“桥接未运行”，绝不在此启动 BridgeService。
+ * 开机、应用更新后自动启动客户端前台服务。
+ * 服务启动后由常驻通知守护后台进程；若自动启动失败则发提示通知。
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (BridgeService.isRunning) return
-        try {
-            val helper = NotificationHelper(context.applicationContext)
-            helper.showStatusNotification(
-                "ShizukuBridge 客户端未运行",
-                "请打开 ShizukuBridge 并启动客户端，以连接 ShizukuBridgeLib 的本地 HTTPS 服务"
-            )
-        } catch (t: Throwable) {
-            Log.w("ShizukuBridge", "开机提示通知失败", t)
+        val action = intent?.action ?: return
+        if (action !in HANDLED_ACTIONS) return
+        val appContext = context.applicationContext
+        val started = BridgeService.start(appContext)
+        if (started) {
+            Log.i("ShizukuBridge", "收到 $action，已自动启动客户端服务")
+        } else {
+            Log.w("ShizukuBridge", "收到 $action，自动启动客户端服务失败")
+            try {
+                NotificationHelper(appContext).showStatusNotification(
+                    "ShizukuBridge 自动启动失败",
+                    "请在系统设置中允许 ShizukuBridge 自启动和后台运行，然后打开应用重试"
+                )
+            } catch (t: Throwable) {
+                Log.w("ShizukuBridge", "发送自动启动失败通知失败", t)
+            }
         }
+    }
+
+    companion object {
+        private val HANDLED_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            "android.intent.action.QUICKBOOT_POWERON",
+            "com.htc.intent.action.QUICKBOOT_POWERON"
+        )
     }
 }
