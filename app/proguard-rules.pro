@@ -19,6 +19,9 @@
 -keep class com.hongzhong.shizukubridge.DhizukuKeepAliveProtocol { *; }
 -keep class com.hongzhong.shizukubridge.DhizukuKeepAliveUserService { *; }
 -keep class com.hongzhong.shizukubridge.DhizukuKeepAliveUserService$* { *; }
+# Dhizuku-API 2.5.4 的 DhizukuUserServiceArgs 引用了 androidx.core.os.BundleCompat，
+# 但该制品未声明 androidx.core 传递依赖；保留随应用打包的最小兼容实现。
+-keep class androidx.core.os.BundleCompat { *; }
 # Dhizuku 内部 ActivityThread 仅用于无参 init()，本项目使用 init(context)。
 -dontwarn android.app.ActivityThread
 -dontwarn androidx.annotation.**

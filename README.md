@@ -324,7 +324,7 @@ ShizukuBridge/
 
 ## 版本记录
 
-- **1.3.0**（versionCode 7）：新增 Dhizuku（DeviceOwner）后台保活机制：客户端服务默认通过 Dhizuku UserService 绑定执行 `setUserControlDisabledPackages`（防强行停止/清除数据并豁免 App Standby）、Android 15+ 反射 `setApplicationExemptions`（休眠/电源/后台启动限制豁免）与 Android 13+ 通知权限自动授予；界面新增保活开关与实时状态展示，关闭开关或手动停止服务时恢复应用管控与系统应用豁免，全部调用异常捕获并按系统版本降级。
+- **1.3.0**（versionCode 7）：新增 Dhizuku（DeviceOwner）后台保活机制：客户端服务默认通过 Dhizuku UserService 绑定执行 `setUserControlDisabledPackages`（防强行停止/清除数据并豁免 App Standby）、Android 15+ 反射 `setApplicationExemptions`（休眠/电源/后台启动限制豁免）与 Android 13+ 通知权限自动授予；界面新增保活开关与实时状态展示，关闭开关或手动停止服务时恢复应用管控与系统应用豁免，全部调用异常捕获并按系统版本降级。修复 Dhizuku-API 2.5.4 `DhizukuUserServiceArgs` 缺少 `androidx.core.os.BundleCompat` 依赖导致的绑定 `NoClassDefFoundError`，随应用提供最小兼容实现。
 - **1.2.2**（versionCode 6）：新增服务端到客户端命令轮询与执行链路；`BridgeService` 在健康检查后拉取 `vibrate` / `playSystemSound` 命令并在 Android 本机执行、回传结果，客户端日志显示 `/api/commands/vibrate` 等执行记录。
 - **1.2.1**（versionCode 5）：界面右上角新增「应用介绍」按钮与介绍弹窗；新增 GitHub Actions 自动化 CI，构建 Debug/Release 并上传 APK 产物。
 - **1.2.0**（versionCode 4）：客户端前台服务改为应用启动/开机/更新后自动启动并由常驻通知守护后台进程、实时显示连接状态；修复旧版弱/非随机 Token 被沿用问题，Token 改为使用 Android Keystore AES-256-GCM 加密保存并自动迁移删除旧明文文件；加强 TLS 证书指纹/主机名校验并仅启用 TLS 1.2+。

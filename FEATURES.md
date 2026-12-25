@@ -582,6 +582,11 @@ ShizukuBridge —— 当前代码功能总结
   * 保留 com.hongzhong.shizukubridge.DhizukuKeepAliveProtocol 与
     DhizukuKeepAliveUserService（含内部类），确保 Dhizuku 进程按类名
     反射实例化 UserService、调用 (Context) 构造器与私有 Binder 协议；
+  * 保留 androidx.core.os.BundleCompat：Dhizuku-API 2.5.4 的
+    DhizukuUserServiceArgs 引用了 BundleCompat.getParcelable，
+    但制品未声明 androidx.core 传递依赖；应用内置最小兼容实现
+    （app/src/main/java/androidx/core/os/BundleCompat.java）修复
+    NoClassDefFoundError，无需联网引入完整 androidx.core；
   * dontwarn android.app.ActivityThread（Dhizuku 无参 init() 引用）与
     androidx.annotation.**（Dhizuku 类上的编译期注解）。
 - 资源与资产：
@@ -640,6 +645,9 @@ app/src/main/：
     RateLimiter.kt             能力开关与本地能力执行模块；BridgeService 通过
                                 CapabilityExecutor.executeRemoteCommand 执行
                                 服务端下发的 vibrate / playSystemSound 命令
+- java/androidx/core/os/BundleCompat.java：
+                               Dhizuku-API 2.5.4 引用但未声明依赖的
+                               BundleCompat.getParcelable 最小兼容实现
 - res/layout/activity_main.xml 主界面：权限来源切换、状态卡片、Token 区、控制按钮、日志区
 - res/drawable/：
   * bg_card.xml                卡片圆角/描边背景
@@ -667,7 +675,7 @@ app/src/main/：
 - Release 已使用 ~/.android-keystores/shizukubridge/ 下签名文件完成签名，
   apksigner verify 通过（APK Signature Scheme v2），签名证书 SHA-256 为
   69bd0c18bc200000cba8aac3c50e0a339cf1259393f2219dbd5bf58a5ca2f67e；
-  Debug 体积约 1003KB（1,027,255 字节），Release 体积约 90KB（92,152 字节）；
+  Debug 体积约 1003KB（1,027,313 字节），Release 体积约 90KB（92,192 字节）；
 - aapt2 dump badging 确认 Debug/Release 均为 versionCode='7'
   versionName='1.3.0'；合并 Manifest 保留 com.rosan.dhizuku.permission.API、
   Dhizuku queries、BootReceiver 广播与 BridgeService specialUse 声明，
@@ -677,7 +685,10 @@ app/src/main/：
   (Context) 构造器、onTransact、getInterfaceDescriptor 与
   DhizukuKeepAliveProtocol；DEX 包含 setUserControlDisabledPackages、
   setApplicationExemptions、setPermissionGrantState、
-  dhizuku_keep_alive_enabled、IDhizukuKeepAlive 等保活实现标记，并保留
+  dhizuku_keep_alive_enabled、IDhizukuKeepAlive 等保活实现标记；Debug 与
+  Release DEX 均已保留 androidx/core/os/BundleCompat 与
+  getParcelable(Bundle,String,Class)（R8 mapping 未混淆），修复
+  DhizukuUserServiceArgs 绑定时的 NoClassDefFoundError；并保留
   AndroidKeyStore、shizukubridge_token_v1、token.enc、SBT1、
   TLSv1.3 等既有实现标记；
 - 服务端证书与客户端固定证书 SHA-256 一致，APK 内 assets 证书 SHA-256 为：
