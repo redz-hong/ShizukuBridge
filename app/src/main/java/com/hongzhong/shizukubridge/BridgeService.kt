@@ -35,6 +35,7 @@ class BridgeService : Service() {
     private lateinit var httpClient: BridgeHttpClient
     private lateinit var shizukuHelper: ShizukuHelper
     private lateinit var capabilityExecutor: CapabilityExecutor
+    private lateinit var keepAliveManager: DhizukuKeepAliveManager
 
     @Volatile
     private var healthExecutor: ScheduledExecutorService? = null
@@ -48,6 +49,7 @@ class BridgeService : Service() {
         httpClient = BridgeHttpClient(app, tokenManager, DEFAULT_PORT)
         shizukuHelper = ShizukuHelper(app)
         capabilityExecutor = CapabilityExecutor(app, shizukuHelper, notificationHelper)
+        keepAliveManager = DhizukuKeepAliveManager(app)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,8 +64,14 @@ class BridgeService : Service() {
             return START_NOT_STICKY
         }
 
+        if (action == ACTION_REFRESH_KEEPALIVE && isRunning) {
+            keepAliveManager.refresh()
+            return START_STICKY
+        }
+
         if (isRunning) {
             notificationHelper.updateForegroundNotification(DEFAULT_PORT, isConnected)
+            keepAliveManager.refresh()
             return START_STICKY
         }
 
@@ -76,6 +84,11 @@ class BridgeService : Service() {
         isConnected = false
         lastError = ""
         lastCheckedAt = 0L
+        try {
+            keepAliveManager.start()
+        } catch (t: Throwable) {
+            Log.w(TAG, "启动 Dhizuku 后台保活失败", t)
+        }
 
         val executor = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "bridge-client-health").apply { isDaemon = true }
@@ -87,6 +100,11 @@ class BridgeService : Service() {
                     checkConnection()
                 } catch (t: Throwable) {
                     Log.w(TAG, "健康检查执行异常", t)
+                }
+                try {
+                    keepAliveManager.refresh()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "刷新 Dhizuku 后台保活异常", t)
                 }
             },
             0L,
@@ -264,6 +282,12 @@ class BridgeService : Service() {
         }
 
         try {
+            keepAliveManager.stop(releasePolicies = reason == "manual_stop")
+        } catch (t: Throwable) {
+            Log.w(TAG, "停止 Dhizuku 后台保活失败", t)
+        }
+
+        try {
             stopSelf()
         } catch (_: Throwable) {
         }
@@ -325,6 +349,10 @@ class BridgeService : Service() {
             shizukuHelper.release()
         } catch (_: Throwable) {
         }
+        try {
+            keepAliveManager.stop(releasePolicies = false)
+        } catch (_: Throwable) {
+        }
 
         super.onDestroy()
     }
@@ -336,6 +364,8 @@ class BridgeService : Service() {
         const val ACTION_START = "com.hongzhong.shizukubridge.action.START"
         const val ACTION_WAKE = "com.hongzhong.shizukubridge.action.WAKE"
         const val ACTION_STOP = "com.hongzhong.shizukubridge.action.STOP"
+        const val ACTION_REFRESH_KEEPALIVE =
+            "com.hongzhong.shizukubridge.action.REFRESH_KEEPALIVE"
 
         const val NOTIFICATION_ID = NotificationHelper.FOREGROUND_NOTIFICATION_ID
 

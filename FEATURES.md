@@ -3,7 +3,7 @@ ShizukuBridge —— 当前代码功能总结
 ====================================================================
 说明：本文件仅作为项目文档，位于项目根目录，不参与 Gradle 编译，
       也不会被打包进 APK（打包内容仅来自 app/src/main 与依赖）。
-整理时间：2026-12-23
+整理时间：2026-12-25
 
 --------------------------------------------------------------------
 一、项目基础信息
@@ -12,7 +12,7 @@ ShizukuBridge —— 当前代码功能总结
   ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
-- 版本：versionName 1.2.2，versionCode 6
+- 版本：versionName 1.3.0，versionCode 7
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
 - CI：.github/workflows/android-ci.yml（GitHub Actions，push/PR/手动触发，
@@ -25,7 +25,9 @@ ShizukuBridge —— 当前代码功能总结
   * Shizuku API / Provider 13.1.5（官方坐标 dev.rikka.shizuku，ADB/root 权限模型）；
   * Dhizuku API 2.5.4（io.github.iamr0s:Dhizuku-API，DeviceOwner
     设备所有者权限模型，与 Shizuku 集成相互独立；2.6.0+ 要求
-    compileSdk 36/37，当前 SDK 仅 android-35，故固定 2.5.4）
+    compileSdk 36/37，当前 SDK 仅 android-35，故固定 2.5.4）；
+    通过 Dhizuku UserService 在 Dhizuku 进程执行 DeviceOwner
+    后台保活策略（应用管控锁定、App Standby/系统应用豁免等）
 - 明确未引入：Compose、Ktor、Netty、OkHttp、NanoHTTPD、Gson、Moshi、
   Jackson、Retrofit、Room、依赖注入框架、协程
 - 构建配置：AGP 8.7.3，Gradle Wrapper 8.9，Java / Kotlin 目标 17，
@@ -47,6 +49,8 @@ ShizukuBridge —— 当前代码功能总结
   * com.hongzhong.shizukubridge.action.START
   * com.hongzhong.shizukubridge.action.WAKE
   * com.hongzhong.shizukubridge.action.STOP
+  * com.hongzhong.shizukubridge.action.REFRESH_KEEPALIVE
+    （刷新 Dhizuku 后台保活状态，内部使用）
 - 自启动入口：应用 onResume、BOOT_COMPLETED、QUICKBOOT_POWERON、
   MY_PACKAGE_REPLACED
 
@@ -157,6 +161,48 @@ ShizukuBridge —— 当前代码功能总结
 7. 内存回收
    - onTrimMemory 达到 TRIM_MEMORY_UI_HIDDEN 时清空请求日志；
    - 达到 TRIM_MEMORY_BACKGROUND 时清空日志并调用 System.gc()。
+8. Dhizuku 后台保活
+   - 开关持久化于 bridge_ui_prefs 的 dhizuku_keep_alive_enabled，
+     默认开启；界面复选框可随时切换并通知服务立即刷新；
+   - BridgeService.onCreate 创建 DhizukuKeepAliveManager，服务启动后
+     调用 start()，每轮健康检查后调用 refresh()，停止时调用 stop()；
+   - 仅当 Dhizuku 状态探测为 ready 时，使用 DhizukuUserServiceArgs
+     （ComponentName 指向本应用 DhizukuKeepAliveUserService）调用
+     Dhizuku.bindUserService 绑定；未安装/未激活/未授权时安全降级
+     并显示等待状态，不阻塞 HTTPS 健康检查与命令轮询；
+   - 绑定成功后在单线程 daemon 调度器（dhizuku-keepalive）通过私有
+     Binder 协议 com.hongzhong.shizukubridge.IDhizukuKeepAlive
+     的 TRANSACTION_APPLY（FIRST_CALL_TRANSACTION + 100）/
+     TRANSACTION_RELEASE（FIRST_CALL_TRANSACTION + 101）发起同步事务，
+     避开 Dhizuku 内部使用的 FIRST_CALL_TRANSACTION + 1/+2；
+   - Dhizuku 在自身进程加载本应用类 DhizukuKeepAliveUserService 并以
+     (Context) 构造器实例化；该类继承 Binder，重写
+     getInterfaceDescriptor() 返回协议描述符，onTransact 处理
+     APPLY/RELEASE 并返回结果字符串；
+   - APPLY 策略：
+     * Android 11+（API 30）：保留现有列表并加入本应用包名，调用
+       DevicePolicyManager.setUserControlDisabledPackages，禁止用户
+       强行停止/清除数据并豁免 App Standby Buckets；
+     * Android 15+：反射查找并调用隐藏/SystemApi
+       DevicePolicyManager.setApplicationExemptions(packageName, Set)，
+       设置 EXEMPT_FROM_ACTIVITY_BG_START_RESTRICTION(2)、
+       EXEMPT_FROM_HIBERNATION(3)、EXEMPT_FROM_POWER_RESTRICTIONS(4)，
+       方法不存在或调用失败记录日志并降级；
+     * Android 13+（API 33）：调用 DevicePolicyManager.
+       setPermissionGrantState 自动授予 POST_NOTIFICATIONS，
+       保证常驻前台通知可见；
+     * 目标包名不能为空且不能等于 Dhizuku 自身包名，所有异常均被
+       try-catch 捕获并以失败结果回传；
+     * 只要应用管控或 Android 15+ 系统应用豁免任一成功即视为生效；
+   - RELEASE 策略：从应用管控列表仅移除本应用包名（保留其他条目），
+     并在 setApplicationExemptions 可用时清空本应用豁免；不主动撤销
+     已自动授予的 POST_NOTIFICATIONS；
+   - 绑定超时 8 秒；Binder 断开/绑定失败/应用失败后由后续 refresh
+     自动重试；服务停止时最多等待 500ms 完成解除事务并解绑；
+   - 手动停止（ACTION_STOP）时传 releasePolicies=true，
+     系统回收/前台超时等停止场景仅解绑不解除已有策略，
+     以便系统重建服务后继续保活；界面下方实时显示
+     已生效/等待/失败原因。
 
 --------------------------------------------------------------------
 四、HTTPS 客户端与统一协议
@@ -367,6 +413,15 @@ ShizukuBridge —— 当前代码功能总结
    - android:allowBackup="false"；
    - android:hardwareAccelerated="false"；
    - 外部签名 keystore 与密码不存入仓库。
+5. Dhizuku 保活边界
+   - 所有 Dhizuku API、DevicePolicyManager 调用与 Binder 事务均包裹
+     try-catch，任何异常只降级为界面状态/日志，不导致应用或 Dhizuku
+     进程崩溃；
+   - 私有 Binder 协议仅用于本应用向自己的 UserService 传递应用/解除
+     保活请求，UserService 不在 Manifest 暴露组件，目标包名经过校验；
+   - 系统应用豁免通过反射调用并按 Android 版本/方法存在性降级；
+   - 关闭开关或手动停止服务恢复应用管控与系统应用豁免，保留用户
+     通知权限授予状态；Dhizuku 暂不可达时在恢复就绪后自动清理。
 
 --------------------------------------------------------------------
 八、内存与资源管理
@@ -384,18 +439,32 @@ ShizukuBridge —— 当前代码功能总结
   * 达到 TRIM_MEMORY_UI_HIDDEN 时清空请求日志；
   * 达到 TRIM_MEMORY_BACKGROUND 时清空日志并触发 System.gc()。
 - 界面在 onPause 时停止 1 秒周期刷新，onDestroy 时清理 Handler 回调。
+- Dhizuku 保活使用单线程 daemon 调度器（dhizuku-keepalive），
+  refresh 通过 AtomicBoolean 合并重复请求，绑定超时 8 秒，
+  停止时 shutdownNow 释放；连接回调由 Dhizuku API 切回主线程后
+  提交到该调度器处理，避免在主线程执行 Binder 事务。
 
 --------------------------------------------------------------------
 九、界面功能（MainActivity）
 --------------------------------------------------------------------
 - 纯平台 Activity（android.app.Activity），布局为 ScrollView + LinearLayout，
   关闭硬件加速，不使用 Compose / AndroidX UI。
-- 权限来源切换（Shizuku / Dhizuku 相互独立）：
+- 权限来源切换与 Dhizuku 后台保活：
   * 状态卡片顶部“权限来源”提供水平 RadioGroup：Shizuku、Dhizuku；
   * 选择持久化于 SharedPreferences bridge_ui_prefs 的 privilege_provider
     （取值 shizuku / dhizuku，默认 shizuku），onResume 同步选中状态；
   * 切换只改变状态探测与授权请求目标，不启动/停止 BridgeService，
-    也不改变 HTTPS Token、目标地址和 ShizukuBridgeLib 连接逻辑。
+    也不改变 HTTPS Token、目标地址和 ShizukuBridgeLib 连接逻辑；
+  * 状态卡片新增复选框“启用 Dhizuku 后台保活（设备所有者）”
+    （dhizukuKeepAliveCheck，默认勾选）及状态文本
+    dhizukuKeepAliveStatus；开关持久化于 bridge_ui_prefs 的
+    dhizuku_keep_alive_enabled；
+  * 切换开关立即保存偏好、Toast 提示并发送 ACTION_REFRESH_KEEPALIVE
+    刷新服务（若服务未运行且开关开启则自动启动服务）；状态文本按
+    启用/服务运行/保活级别显示已生效（绿色）、等待（橙色）、
+    失败（红色）或已停用（灰色），并展示具体策略明细或失败原因；
+  * Dhizuku 权限请求回调成功后同时触发一次保活刷新；
+  * 在应用介绍弹窗中同步说明 Dhizuku 后台保活机制。
 - 应用介绍弹窗：
   * 界面右上角提供「应用介绍」按钮（introButton）；
   * 点击使用平台 AlertDialog 展示 intro_message，内容包含：
@@ -419,7 +488,7 @@ ShizukuBridge —— 当前代码功能总结
     - Dhizuku：DhizukuHelper.requestPermission 调用
       Dhizuku.requestPermission(DhizukuRequestPermissionListener) 拉起
       Dhizuku 授权，回调切回主线程后 Toast 并刷新状态；
-  * “服务状态”显示客户端服务状态：未运行显示“已停止”（红色）；
+  * 界面状态卡片左侧“服务状态”显示客户端服务状态：未运行显示“已停止”（红色）；
     运行中未连接显示“连接中...”或“未连接”（橙色）；已连接显示
     “已连接”（绿色）；
   * “服务地址”运行中显示 https://127.0.0.1:47110，未运行显示“未启动”；
@@ -463,6 +532,9 @@ ShizukuBridge —— 当前代码功能总结
   * android.permission.VIBRATE
   * com.rosan.dhizuku.permission.API（Dhizuku API 权限）
   * 合并 Shizuku Provider 自带的 moe.shizuku.manager.permission.API_V23
+  * Dhizuku 保活策略由 Dhizuku 进程内的 DeviceOwner 身份执行，
+    本应用不新增 Manifest 权限；保活 UserService 为普通 Binder 类，
+    无需也不会在 Manifest 暴露 Service 组件
 - Android 11+ 包可见性 <queries>：
   * <package android:name="moe.shizuku.privileged.api" />，用于检测已安装
     Shizuku（即使 Shizuku 服务尚未启动，也能显示 not_running 而非
@@ -507,12 +579,15 @@ ShizukuBridge —— 当前代码功能总结
     ShizukuProvider（含内部类），确保 Shizuku 相关反射调用不被裁剪或改名；
   * 保留 com.rosan.dhizuku.**，确保 Dhizuku AIDL、Binder 代理与
     DhizukuRequestPermissionListener 回调在 R8 压缩后仍可跨进程通信；
+  * 保留 com.hongzhong.shizukubridge.DhizukuKeepAliveProtocol 与
+    DhizukuKeepAliveUserService（含内部类），确保 Dhizuku 进程按类名
+    反射实例化 UserService、调用 (Context) 构造器与私有 Binder 协议；
   * dontwarn android.app.ActivityThread（Dhizuku 无参 init() 引用）与
     androidx.annotation.**（Dhizuku 类上的编译期注解）。
 - 资源与资产：
   * assets/shizukubridge_cert.der 随 APK 打包，用于 HTTPS 证书固定；
-  * Release 构建启用 R8 代码压缩与资源压缩，v1.2.2 已签名
-    发行包体积约 82KB（84,220 字节）。
+  * Release 构建启用 R8 代码压缩与资源压缩，v1.3.0 已签名
+    发行包体积约 90KB（92,152 字节）。
 
 --------------------------------------------------------------------
 十一、主要文件与职责
@@ -539,9 +614,10 @@ app/src/main/：
                               Dhizuku queries、FCL 元数据、禁用明文流量
 - assets/shizukubridge_cert.der 固定信任的 ShizukuBridgeLib TLS 证书
 - java/com/hongzhong/shizukubridge/：
-  * MainActivity.kt            界面交互、权限来源切换、自动启动服务、状态刷新、Token 显示/复制、日志展示
+  * MainActivity.kt            界面交互、权限来源切换、Dhizuku 保活开关/状态刷新、自动启动服务、
+                                Token 显示/复制、日志展示
   * BridgeService.kt           前台客户端服务生命周期、自动启动/START_STICKY、10 秒健康检查、
-                               命令轮询/本机执行/结果回传与日志记录、通知状态更新
+                               命令轮询/本机执行/结果回传与日志记录、Dhizuku 保活启动/刷新/停止、通知状态更新
   * BridgeHttpClient.kt        HttpsURLConnection、证书/指纹/主机名固定、TLS1.2+、Token 请求头、
                                各 HTTPS 接口封装（含 commands/poll、commands/result）
   * TokenManager.kt            SecureRandom Token 生成、强随机校验与旧 Token 轮换、
@@ -554,6 +630,12 @@ app/src/main/：
                                BridgeService 也持有实例供 CapabilityExecutor 的
                                shizuku_exec 能力使用
   * DhizukuHelper.kt           Dhizuku 安装/激活/授权四态检测与授权请求回调（独立于 Shizuku）
+  * DhizukuKeepAliveManager.kt Dhizuku 后台保活开关持久化、UserService 绑定/解绑、
+                               单线程调度与重试、策略应用/解除、界面状态发布
+  * DhizukuKeepAliveProtocol.kt 私有 Binder 协议描述符与 APPLY/RELEASE 事务码
+  * DhizukuKeepAliveUserService.kt
+                               在 Dhizuku 进程中执行的 DeviceOwner 保活策略
+                               （应用管控锁定、Android 15+ 系统应用豁免、通知权限授予）
   * Capability.kt / CapabilityExecutor.kt / SecurityGuard.kt /
     RateLimiter.kt             能力开关与本地能力执行模块；BridgeService 通过
                                 CapabilityExecutor.executeRemoteCommand 执行
@@ -578,21 +660,26 @@ app/src/main/：
   未知路径 404、非法 JSON 400、Base64 校验、文件读写/自动建目录/覆盖
   截断、缺失文件返回 null、提示音/震动入队与命令队列轮询/结果回传、
   /api/shutdown 停止服务；
-- ShizukuBridge：v1.2.2（versionCode 6）执行
+- ShizukuBridge：v1.3.0（versionCode 7）执行
   ./gradlew assembleDebug assembleRelease --console=plain --offline
   构建通过（BUILD SUCCESSFUL）；gradle.properties 配置
   android.builder.sdkDownload=false 避免配置阶段联网拉取 SDK 清单；
 - Release 已使用 ~/.android-keystores/shizukubridge/ 下签名文件完成签名，
   apksigner verify 通过（APK Signature Scheme v2），签名证书 SHA-256 为
   69bd0c18bc200000cba8aac3c50e0a339cf1259393f2219dbd5bf58a5ca2f67e；
-  Release 体积约 82KB（84,220 字节），Debug 约 910KB（931,809 字节）；
-- 已确认 Debug 与 Release APK 内均包含 assets/shizukubridge_cert.der，
-  合并 Manifest 包含 com.rosan.dhizuku.permission.API、Dhizuku queries、
-  BootReceiver 的 BOOT_COMPLETED/QUICKBOOT_POWERON/MY_PACKAGE_REPLACED
-  广播与 BridgeService 的 specialUse/stopWithTask=false 声明；
-  Release classes.dex 保留 com.rosan.dhizuku AIDL/回调类与 DhizukuHelper，
-  并包含 AndroidKeyStore、shizukubridge_token_v1、token.enc、SBT1、
-  TLSv1.3 等新增加密与自启动实现标记；
+  Debug 体积约 1003KB（1,027,255 字节），Release 体积约 90KB（92,152 字节）；
+- aapt2 dump badging 确认 Debug/Release 均为 versionCode='7'
+  versionName='1.3.0'；合并 Manifest 保留 com.rosan.dhizuku.permission.API、
+  Dhizuku queries、BootReceiver 广播与 BridgeService specialUse 声明，
+  本版本未新增 Manifest 权限或组件；
+- R8 mapping 与 classes.dex 确认保留
+  com.hongzhong.shizukubridge.DhizukuKeepAliveUserService
+  (Context) 构造器、onTransact、getInterfaceDescriptor 与
+  DhizukuKeepAliveProtocol；DEX 包含 setUserControlDisabledPackages、
+  setApplicationExemptions、setPermissionGrantState、
+  dhizuku_keep_alive_enabled、IDhizukuKeepAlive 等保活实现标记，并保留
+  AndroidKeyStore、shizukubridge_token_v1、token.enc、SBT1、
+  TLSv1.3 等既有实现标记；
 - 服务端证书与客户端固定证书 SHA-256 一致，APK 内 assets 证书 SHA-256 为：
   e846f84183605e595227e098c7384e35557c28208014e9debbea812fccbc630e。
 
@@ -624,7 +711,19 @@ app/src/main/：
 - 服务端提示音/震动 HTTP 接口与游戏内测试指令不再直接在服务端 JVM
   调用 AndroidSystemBridge 执行，所有设备动作统一由 Android 客户端完成；
 - 点击“停止服务”后前台通知移除、服务停止，不再执行健康检查；下次打开
-  应用或重启后仍会自动启动；
+  应用或重启后仍会自动启动；手动停止时若 Dhizuku 保活已连接，会先尝试
+  解除应用管控与系统应用豁免；
+- 界面默认勾选“启用 Dhizuku 后台保活（设备所有者）”，保存于
+  bridge_ui_prefs 的 dhizuku_keep_alive_enabled；Dhizuku 未安装/未激活/
+  未授权时显示等待提示且不影响前台服务；授权就绪后服务通过
+  Dhizuku.bindUserService 绑定 DhizukuKeepAliveUserService，在 Dhizuku
+  进程执行 setUserControlDisabledPackages（Android 11+）、反射
+  setApplicationExemptions（Android 15+）与通知权限自动授予
+  （Android 13+），界面显示已生效/失败明细；关闭开关或手动停止服务时
+  恢复本应用的应用管控与系统应用豁免；
+- DhizukuKeepAliveUserService 在 Release 中保留完整类名与 (Context)
+  构造器，可在 Dhizuku 进程被反射加载，私有 Binder 协议事务可返回
+  应用/解除结果；系统能力不支持或调用失败时仅降级显示错误，不崩溃；
 - 界面右上角显示「应用介绍」按钮，点击弹出应用介绍与当前版本号；
 - 界面可显示/隐藏并复制 Token，可复制唤醒命令；
 - 界面“权限来源”可在 Shizuku / Dhizuku 间切换，选择保存于

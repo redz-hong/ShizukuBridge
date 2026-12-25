@@ -153,10 +153,35 @@
                 android:text="@string/request_shizuku_permission"
                 android:visibility="gone" />
 
+            <CheckBox
+                android:id="@+id/dhizukuKeepAliveCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="36dp"
+                android:text="@string/dhizuku_keep_alive_toggle"
+                android:textColor="@color/bridge_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/dhizukuKeepAliveStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/dhizuku_keep_alive_idle"
+                android:textColor="@color/bridge_secondary"
+                android:textSize="11sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="10dp"
+                android:layout_marginBottom="10dp"
+                android:background="@color/bridge_divider" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
                 android:orientation="horizontal">
 
                 <TextView

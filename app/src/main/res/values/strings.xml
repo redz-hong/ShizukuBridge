@@ -10,8 +10,11 @@
     <string name="status_shizuku">Shizuku 状态</string>
     <string name="request_shizuku_permission">请求 Shizuku 权限</string>
     <string name="request_dhizuku_permission">请求 Dhizuku 权限</string>
+    <string name="dhizuku_keep_alive_toggle">启用 Dhizuku 后台保活（设备所有者）</string>
+    <string name="dhizuku_keep_alive_idle">已停用：不使用 Dhizuku 修改系统保活策略</string>
+    <string name="dhizuku_keep_alive_started">正在准备 Dhizuku 后台保活...</string>
     <string name="service_autostart_hint">服务随应用启动/开机自动运行，并由常驻通知守护后台进程</string>
     <string name="intro_button">应用介绍</string>
     <string name="intro_title">应用介绍</string>
-    <string name="intro_message">ShizukuBridge 是 Minecraft Java 版本地 HTTPS 桥接的 Android 客户端，配合 ShizukuBridgeLib 模组使用。\n\n• 仅作为 HTTPS 客户端连接 https://127.0.0.1:47110，固定信任证书并强制 TLS 1.2/1.3\n• 共享 Token 由 SecureRandom 生成并校验随机性，使用 Android Keystore AES-256-GCM 加密保存\n• 应用启动、开机及应用更新后自动运行前台服务，常驻通知守护后台进程并显示连接状态\n• 轮询服务端下发的震动/提示音命令并在本机执行、回传结果，执行记录显示在应用日志中\n• 支持在 Shizuku（ADB/root）与 Dhizuku（Device Owner）权限来源间切换并检测状态\n• 不监听任何本地端口，请求日志仅保存在内存中，不写入请求内容\n\n当前版本：%1$s</string>
+    <string name="intro_message">ShizukuBridge 是 Minecraft Java 版本地 HTTPS 桥接的 Android 客户端，配合 ShizukuBridgeLib 模组使用。\n\n• 仅作为 HTTPS 客户端连接 https://127.0.0.1:47110，固定信任证书并强制 TLS 1.2/1.3\n• 共享 Token 由 SecureRandom 生成并校验随机性，使用 Android Keystore AES-256-GCM 加密保存\n• 应用启动、开机及应用更新后自动运行前台服务，常驻通知守护后台进程并显示连接状态\n• 支持通过 Dhizuku（Device Owner）启用后台保活：禁止用户强行停止/清除数据并豁免 App Standby，Android 15+ 豁免休眠/电源限制并自动授予通知权限\n• 轮询服务端下发的震动/提示音命令并在本机执行、回传结果，执行记录显示在应用日志中\n• 支持在 Shizuku（ADB/root）与 Dhizuku（Device Owner）权限来源间切换并检测状态\n• 不监听任何本地端口，请求日志仅保存在内存中，不写入请求内容\n\n当前版本：%1$s</string>
 </resources>

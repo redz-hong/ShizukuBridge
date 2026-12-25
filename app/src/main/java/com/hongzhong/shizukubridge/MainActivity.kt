@@ -13,8 +13,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.ImageButton
 import android.widget.RadioGroup
 import android.widget.TextView
@@ -32,6 +34,8 @@ class MainActivity : Activity() {
     private lateinit var providerHint: TextView
     private lateinit var providerGroup: RadioGroup
     private lateinit var requestPermissionButton: Button
+    private lateinit var dhizukuKeepAliveCheck: CheckBox
+    private lateinit var dhizukuKeepAliveStatus: TextView
     private lateinit var statusService: TextView
     private lateinit var statusPort: TextView
     private lateinit var tokenText: TextView
@@ -47,6 +51,7 @@ class MainActivity : Activity() {
     private var tokenVisible = false
     private var resumed = false
     private var provider: PrivilegeProvider = PrivilegeProvider.SHIZUKU
+    private var syncingKeepAliveCheck = false
 
     private val refreshHandler = Handler(Looper.getMainLooper())
     private val refreshRunnable = object : Runnable {
@@ -76,6 +81,8 @@ class MainActivity : Activity() {
         providerHint = findViewById(R.id.providerHint)
         providerGroup = findViewById(R.id.providerGroup)
         requestPermissionButton = findViewById(R.id.requestPermissionButton)
+        dhizukuKeepAliveCheck = findViewById(R.id.dhizukuKeepAliveCheck)
+        dhizukuKeepAliveStatus = findViewById(R.id.dhizukuKeepAliveStatus)
         statusService = findViewById(R.id.statusService)
         statusPort = findViewById(R.id.statusPort)
         tokenText = findViewById(R.id.tokenText)
@@ -93,6 +100,9 @@ class MainActivity : Activity() {
         } else {
             R.id.radioShizuku
         })
+        syncingKeepAliveCheck = true
+        dhizukuKeepAliveCheck.isChecked = DhizukuKeepAliveManager.isEnabled(this)
+        syncingKeepAliveCheck = false
     }
 
     private fun setupListeners() {
@@ -116,6 +126,11 @@ class MainActivity : Activity() {
 
         requestPermissionButton.setOnClickListener {
             requestProviderPermission()
+        }
+
+        dhizukuKeepAliveCheck.setOnCheckedChangeListener { _, isChecked ->
+            if (syncingKeepAliveCheck) return@setOnCheckedChangeListener
+            applyKeepAlivePreference(isChecked)
         }
 
         eyeButton.setOnClickListener {
@@ -290,6 +305,67 @@ class MainActivity : Activity() {
 
         startButton.visibility = if (running) View.GONE else View.VISIBLE
         stopButton.visibility = if (running) View.VISIBLE else View.GONE
+        refreshKeepAliveStatus(running)
+    }
+
+    private fun refreshKeepAliveStatus(running: Boolean) {
+        val enabled = DhizukuKeepAliveManager.isEnabled(this)
+        if (dhizukuKeepAliveCheck.isChecked != enabled) {
+            syncingKeepAliveCheck = true
+            dhizukuKeepAliveCheck.isChecked = enabled
+            syncingKeepAliveCheck = false
+        }
+        val status = DhizukuKeepAliveManager.currentStatus(applicationContext)
+        when {
+            !enabled -> {
+                dhizukuKeepAliveStatus.text = getString(R.string.dhizuku_keep_alive_idle)
+                dhizukuKeepAliveStatus.setTextColor(getColor(R.color.bridge_secondary))
+            }
+            !running -> {
+                dhizukuKeepAliveStatus.text = "服务未运行：启动服务后按 Dhizuku 状态自动应用后台保活"
+                dhizukuKeepAliveStatus.setTextColor(getColor(R.color.bridge_secondary))
+            }
+            else -> {
+                dhizukuKeepAliveStatus.text = status.text
+                val colorRes = when (status.level) {
+                    KeepAliveLevel.ACTIVE -> R.color.bridge_success
+                    KeepAliveLevel.PENDING -> R.color.bridge_warning
+                    KeepAliveLevel.ERROR -> R.color.bridge_danger
+                    KeepAliveLevel.IDLE -> R.color.bridge_secondary
+                }
+                dhizukuKeepAliveStatus.setTextColor(getColor(colorRes))
+            }
+        }
+    }
+
+    private fun applyKeepAlivePreference(enabled: Boolean) {
+        DhizukuKeepAliveManager.setEnabled(this, enabled)
+        Toast.makeText(
+            this,
+            if (enabled) {
+                "已启用 Dhizuku 后台保活，正在应用系统策略"
+            } else {
+                "已停用 Dhizuku 后台保活，正在恢复系统策略"
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+        requestKeepAliveRefresh(startServiceIfStopped = enabled)
+    }
+
+    private fun requestKeepAliveRefresh(startServiceIfStopped: Boolean) {
+        try {
+            if (BridgeService.isRunning) {
+                startService(
+                    Intent(this, BridgeService::class.java)
+                        .setAction(BridgeService.ACTION_REFRESH_KEEPALIVE)
+                )
+            } else if (startServiceIfStopped) {
+                startBridgeService()
+            }
+        } catch (t: Throwable) {
+            Log.w("ShizukuBridge", "刷新 Dhizuku 后台保活状态失败", t)
+        }
+        refreshHandler.postDelayed({ refreshStatus() }, 300L)
     }
 
     private fun buildProviderHint(state: PrivilegeState): String {
@@ -349,6 +425,9 @@ class MainActivity : Activity() {
                         },
                         Toast.LENGTH_LONG
                     ).show()
+                    if (granted) {
+                        requestKeepAliveRefresh(startServiceIfStopped = false)
+                    }
                     refreshStatus()
                 }
             }
@@ -401,9 +480,9 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            info.versionName ?: "1.2.2"
+            info.versionName ?: "1.3.0"
         } catch (_: Throwable) {
-            "1.2.2"
+            "1.3.0"
         }
     }
 
