@@ -9,10 +9,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import android.view.View
 import android.widget.Button
@@ -72,6 +75,7 @@ class MainActivity : Activity() {
         setupListeners()
         renderToken()
         requestNotificationPermissionIfNeeded()
+        requestBatteryOptimizationExemptionIfNeeded()
     }
 
     private fun bindViews() {
@@ -209,6 +213,64 @@ class MainActivity : Activity() {
                 Toast.makeText(
                     this,
                     "未授予通知权限：常驻守护通知和桥接通知将无法显示",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    /**
+     * 应用启动时检查是否已豁免电池优化；未豁免则先弹窗说明，用户同意后再跳转系统设置。
+     * 用户拒绝或取消后记录标记，之后不再重复弹窗。
+     */
+    private fun requestBatteryOptimizationExemptionIfNeeded() {
+        val ignoringBatteryOptimizations = try {
+            val powerManager = getSystemService(PowerManager::class.java)
+            powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+        } catch (t: Throwable) {
+            Log.w("ShizukuBridge", "检查电池优化豁免状态失败", t)
+            false
+        }
+        if (ignoringBatteryOptimizations) return
+
+        val prefs = getSharedPreferences(PrivilegeManager.PREFS_NAME, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_BATTERY_OPTIMIZATION_PROMPTED, false)) return
+        val markPrompted = {
+            prefs.edit().putBoolean(KEY_BATTERY_OPTIMIZATION_PROMPTED, true).apply()
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.battery_optimization_title)
+            .setMessage(R.string.battery_optimization_message)
+            .setPositiveButton(R.string.battery_optimization_confirm) { _, _ ->
+                markPrompted()
+                openBatteryOptimizationSettings()
+            }
+            .setNegativeButton(R.string.battery_optimization_decline) { _, _ ->
+                markPrompted()
+            }
+            .setOnCancelListener {
+                markPrompted()
+            }
+            .show()
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        val packageUri = Uri.parse("package:$packageName")
+        try {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
+            )
+        } catch (t: Throwable) {
+            Log.w("ShizukuBridge", "打开电池优化请求页失败，尝试应用详情页", t)
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+                )
+            } catch (t2: Throwable) {
+                Log.w("ShizukuBridge", "打开应用详情页失败", t2)
+                Toast.makeText(
+                    this,
+                    R.string.battery_optimization_failed,
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -480,9 +542,9 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            info.versionName ?: "1.3.0"
+            info.versionName ?: "1.3.1"
         } catch (_: Throwable) {
-            "1.3.0"
+            "1.3.1"
         }
     }
 
@@ -498,6 +560,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
+        private const val KEY_BATTERY_OPTIMIZATION_PROMPTED = "battery_optimization_prompted"
         private const val REQUEST_NOTIFICATION_PERMISSION = 4201
         private const val REFRESH_INTERVAL_MILLIS = 1_000L
         private const val WAKE_COMMAND =

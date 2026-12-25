@@ -12,7 +12,7 @@ ShizukuBridge —— 当前代码功能总结
   ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
-- 版本：versionName 1.3.0，versionCode 7
+- 版本：versionName 1.3.1，versionCode 8
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
 - CI：.github/workflows/android-ci.yml（GitHub Actions，push/PR/手动触发，
@@ -69,7 +69,7 @@ ShizukuBridge —— 当前代码功能总结
   * 每次请求自动携带应用本地保存的 Token（X-Bridge-Token）。
 - 请求链路：
   前台客户端服务 BridgeService
-    → 单线程 daemon 调度器（bridge-client-health，每 10 秒）
+    → 单线程 daemon 调度器（bridge-client-health，每 5 秒，PARTIAL_WAKE_LOCK 守护）
     → BridgeHttpClient（HttpsURLConnection + 固定证书）
     → POST https://127.0.0.1:47110/api/hello
     → ShizukuBridgeLib LocalHttpsBridgeServer（读取请求体 → Token
@@ -93,6 +93,9 @@ ShizukuBridge —— 当前代码功能总结
      已生成/校验并加密保存；
    - 创建 NotificationHelper、BridgeHttpClient；
    - 创建 ShizukuHelper 与 CapabilityExecutor，供服务端下发的命令调用；
+   - 通过 getSystemService(PowerManager::class.java) 获取 PARTIAL_WAKE_LOCK
+     （tag ShizukuBridge::poll，setReferenceCounted(false)），以 10 分钟超时
+     acquire 并捕获异常；
    - 目标固定为 https://127.0.0.1:47110。
 2. 自动启动
    - Manifest 中 BridgeService 为 exported=false；
@@ -103,8 +106,10 @@ ShizukuBridge —— 当前代码功能总结
    - 外部仍可通过带 ACTION_WAKE / ACTION_START 的 Intent 唤醒；
    - onStartCommand 收到 ACTION_STOP 时立即执行统一停止流程；
    - 若已在运行则刷新前台通知并返回 START_STICKY，不重复创建调度器；
-   - 正常启动/系统重建均返回 START_STICKY，被系统回收后由系统重建
-     （手动 ACTION_STOP 返回 START_NOT_STICKY）。
+   - 正常启动、已运行刷新、前台启动失败及启动异常路径均返回
+     START_STICKY，被系统回收后由系统重建并恢复轮询与常驻通知
+     （仅手动 ACTION_STOP 返回 START_NOT_STICKY）；onStartCommand 外层
+     try-catch 防止异常导致进程崩溃或重建失败。
 3. 前台服务与通知守护
    - Manifest 声明 foregroundServiceType="specialUse"，并配置
      PROPERTY_SPECIAL_USE_FGS_SUBTYPE 属性文案；
@@ -122,12 +127,18 @@ ShizukuBridge —— 当前代码功能总结
    - 实现 onTimeout(startId, fgsType)，触发后立即走停止与清理流程；
    - onTaskRemoved 仅记录日志，服务在任务移除后继续运行；Manifest
      stopWithTask=false；
-   - 不申请 WAKE_LOCK 权限。
+   - 使用 PARTIAL_WAKE_LOCK（tag ShizukuBridge::poll）防止息屏后 CPU 休眠：
+     10 分钟超时自动释放，每轮健康检查与命令轮询成功后重新 acquire 续期，
+     停止流程与 onDestroy 释放；
+   - Manifest 声明 WAKE_LOCK 权限（普通权限）。
 4. 周期健康检查
    - 创建单线程 ScheduledExecutorService，线程名 bridge-client-health，
      为 daemon 线程；
-   - 初始延迟 0 秒立即执行一次，之后 scheduleWithFixedDelay 每 10 秒执行；
+   - 初始延迟 0 秒立即执行一次，之后 scheduleWithFixedDelay 每 5 秒执行；
    - 调度任务外层 try-catch 捕获异常，避免单次异常终止后续健康检查；
+   - 息屏时依赖 PARTIAL_WAKE_LOCK 保持 CPU 唤醒；/api/hello 成功且
+     /api/commands/poll 成功时调用 renewPollWakeLock() 重新 acquire 续期
+     （10 分钟超时），避免永久持锁耗电；
    - 调用 BridgeHttpClient.hello()，即 POST /api/hello；
    - 仅当 HTTP 状态为 200 且响应 JSON 中 ok=true 时标记 isConnected=true，
      否则 isConnected=false 并记录 lastError；
@@ -146,10 +157,11 @@ ShizukuBridge —— 当前代码功能总结
    - 更新 lastCheckedAt；连接/断开状态变化时写入 Log 并更新前台通知；
 5. 停止
    - ACTION_STOP、前台服务超时、前台启动失败均走 shutdownService：
-     释放调度器（shutdownNow）→ stopSelf() → stopForeground 移除通知；
-   - onDestroy 兜底停止调度器、移除前台通知并取消 NotificationManager 通知，
-     并调用 CapabilityExecutor.release() 释放 TTS/提示音资源、
-     ShizukuHelper.release() 解除权限监听与 Binder 死亡监听；
+     释放调度器（shutdownNow）并释放 PARTIAL_WAKE_LOCK → stopSelf() →
+     stopForeground 移除通知；
+   - onDestroy 兜底停止调度器、释放 PARTIAL_WAKE_LOCK、移除前台通知并取消
+     NotificationManager 通知，并调用 CapabilityExecutor.release() 释放
+     TTS/提示音资源、ShizukuHelper.release() 解除权限监听与 Binder 死亡监听；
    - 当前版本没有空闲自动退出机制，客户端服务会持续运行直到用户手动停止
      或系统回收；手动停止后下次打开应用/开机/应用更新仍会自动启动。
 6. 开机与更新广播
@@ -438,6 +450,9 @@ ShizukuBridge —— 当前代码功能总结
 - BridgeService 实现 onTrimMemory：
   * 达到 TRIM_MEMORY_UI_HIDDEN 时清空请求日志；
   * 达到 TRIM_MEMORY_BACKGROUND 时清空日志并触发 System.gc()。
+- BridgeService 持有 PARTIAL_WAKE_LOCK（tag ShizukuBridge::poll），
+  超时 10 分钟自动释放，轮询成功续期，停止与 onDestroy 释放；
+  未新增线程或协程，继续复用单线程 daemon 调度器。
 - 界面在 onPause 时停止 1 秒周期刷新，onDestroy 时清理 Handler 回调。
 - Dhizuku 保活使用单线程 daemon 调度器（dhizuku-keepalive），
   refresh 通过 AtomicBoolean 合并重复请求，绑定超时 8 秒，
@@ -465,6 +480,18 @@ ShizukuBridge —— 当前代码功能总结
     失败（红色）或已停用（灰色），并展示具体策略明细或失败原因；
   * Dhizuku 权限请求回调成功后同时触发一次保活刷新；
   * 在应用介绍弹窗中同步说明 Dhizuku 后台保活机制。
+- 电池优化白名单引导：
+  * MainActivity.onCreate 启动时通过 PowerManager.isIgnoringBatteryOptimizations
+    检查本应用是否已豁免电池优化，异常捕获并记录日志；
+  * 未豁免时先弹出平台 AlertDialog 说明息屏轮询需要白名单（不静默跳转），
+    用户点击“去设置”后尝试启动带 package:<packageName> URI 的
+    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 系统页面；
+  * 启动异常（ActivityNotFoundException 等 Throwable）回退到带同一
+    package URI 的 Settings.ACTION_APPLICATION_DETAILS_SETTINGS，
+    两次均失败则 Toast 提示手动设置；
+  * 用户点击“暂不”、取消/关闭弹窗或确认去设置后，在 bridge_ui_prefs
+    写入 battery_optimization_prompted=true，拒绝后不重复弹窗；
+  * Manifest 声明 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 权限。
 - 应用介绍弹窗：
   * 界面右上角提供「应用介绍」按钮（introButton）；
   * 点击使用平台 AlertDialog 展示 intro_message，内容包含：
@@ -530,6 +557,9 @@ ShizukuBridge —— 当前代码功能总结
   * android.permission.INTERNET（HTTPS 客户端连接回环地址所需）
   * android.permission.RECEIVE_BOOT_COMPLETED
   * android.permission.VIBRATE
+  * android.permission.WAKE_LOCK（PARTIAL_WAKE_LOCK 所需普通权限）
+  * android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS（电池优化
+    白名单引导所需）
   * com.rosan.dhizuku.permission.API（Dhizuku API 权限）
   * 合并 Shizuku Provider 自带的 moe.shizuku.manager.permission.API_V23
   * Dhizuku 保活策略由 Dhizuku 进程内的 DeviceOwner 身份执行，
@@ -571,7 +601,6 @@ ShizukuBridge —— 当前代码功能总结
     不会 setComponentEnabledSetting、force-stop 或停止 BridgeService；
   * 本应用没有原生库，environment 为空，因此 Pojav 启动链路
     仅会追加一个空的 nativeLibraryDir，不注入环境变量。
-- 未声明 WAKE_LOCK 权限。
 - ProGuard/R8 keep 规则：
   * 保留 SourceFile / LineNumberTable；
   * 保留 moe.shizuku.**（规范要求保留）；
@@ -591,8 +620,8 @@ ShizukuBridge —— 当前代码功能总结
     androidx.annotation.**（Dhizuku 类上的编译期注解）。
 - 资源与资产：
   * assets/shizukubridge_cert.der 随 APK 打包，用于 HTTPS 证书固定；
-  * Release 构建启用 R8 代码压缩与资源压缩，v1.3.0 已签名
-    发行包体积约 90KB（92,152 字节）。
+  * Release 构建启用 R8 代码压缩与资源压缩，v1.3.1 已签名
+    发行包体积约 92KB（94,244 字节）。
 
 --------------------------------------------------------------------
 十一、主要文件与职责
@@ -619,10 +648,11 @@ app/src/main/：
                               Dhizuku queries、FCL 元数据、禁用明文流量
 - assets/shizukubridge_cert.der 固定信任的 ShizukuBridgeLib TLS 证书
 - java/com/hongzhong/shizukubridge/：
-  * MainActivity.kt            界面交互、权限来源切换、Dhizuku 保活开关/状态刷新、自动启动服务、
-                                Token 显示/复制、日志展示
-  * BridgeService.kt           前台客户端服务生命周期、自动启动/START_STICKY、10 秒健康检查、
-                               命令轮询/本机执行/结果回传与日志记录、Dhizuku 保活启动/刷新/停止、通知状态更新
+  * MainActivity.kt            界面交互、权限来源切换、Dhizuku 保活开关/状态刷新、电池优化白名单引导、
+                               自动启动服务、Token 显示/复制、日志展示
+  * BridgeService.kt           前台客户端服务生命周期、自动启动/START_STICKY、PARTIAL_WAKE_LOCK 获取/续期/释放、
+                               5 秒健康检查、命令轮询/本机执行/结果回传与日志记录、
+                               Dhizuku 保活启动/刷新/停止、通知状态更新
   * BridgeHttpClient.kt        HttpsURLConnection、证书/指纹/主机名固定、TLS1.2+、Token 请求头、
                                各 HTTPS 接口封装（含 commands/poll、commands/result）
   * TokenManager.kt            SecureRandom Token 生成、强随机校验与旧 Token 轮换、
@@ -668,18 +698,18 @@ app/src/main/：
   未知路径 404、非法 JSON 400、Base64 校验、文件读写/自动建目录/覆盖
   截断、缺失文件返回 null、提示音/震动入队与命令队列轮询/结果回传、
   /api/shutdown 停止服务；
-- ShizukuBridge：v1.3.0（versionCode 7）执行
+- ShizukuBridge：v1.3.1（versionCode 8）执行
   ./gradlew assembleDebug assembleRelease --console=plain --offline
   构建通过（BUILD SUCCESSFUL）；gradle.properties 配置
   android.builder.sdkDownload=false 避免配置阶段联网拉取 SDK 清单；
 - Release 已使用 ~/.android-keystores/shizukubridge/ 下签名文件完成签名，
   apksigner verify 通过（APK Signature Scheme v2），签名证书 SHA-256 为
   69bd0c18bc200000cba8aac3c50e0a339cf1259393f2219dbd5bf58a5ca2f67e；
-  Debug 体积约 1003KB（1,027,313 字节），Release 体积约 90KB（92,192 字节）；
-- aapt2 dump badging 确认 Debug/Release 均为 versionCode='7'
-  versionName='1.3.0'；合并 Manifest 保留 com.rosan.dhizuku.permission.API、
+  Debug 体积约 929KB（951,187 字节），Release 体积约 92KB（94,244 字节）；
+- aapt2 dump badging 确认 Debug/Release 均为 versionCode='8'
+  versionName='1.3.1'；合并 Manifest 保留 com.rosan.dhizuku.permission.API、
   Dhizuku queries、BootReceiver 广播与 BridgeService specialUse 声明，
-  本版本未新增 Manifest 权限或组件；
+  并新增 WAKE_LOCK 与 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 权限；
 - R8 mapping 与 classes.dex 确认保留
   com.hongzhong.shizukubridge.DhizukuKeepAliveUserService
   (Context) 构造器、onTransact、getInterfaceDescriptor 与
@@ -690,7 +720,11 @@ app/src/main/：
   getParcelable(Bundle,String,Class)（R8 mapping 未混淆），修复
   DhizukuUserServiceArgs 绑定时的 NoClassDefFoundError；并保留
   AndroidKeyStore、shizukubridge_token_v1、token.enc、SBT1、
-  TLSv1.3 等既有实现标记；
+  TLSv1.3 等既有实现标记；DEX 同时包含 ShizukuBridge::poll（WakeLock tag）、
+  PARTIAL_WAKE_LOCK 相关调用标记、isIgnoringBatteryOptimizations、
+  android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS、
+  android.settings.APPLICATION_DETAILS_SETTINGS 与
+  battery_optimization_prompted；
 - 服务端证书与客户端固定证书 SHA-256 一致，APK 内 assets 证书 SHA-256 为：
   e846f84183605e595227e098c7384e35557c28208014e9debbea812fccbc630e。
 
@@ -712,7 +746,15 @@ app/src/main/：
 - 客户端前台服务启动后请求 https://127.0.0.1:47110/api/hello，并携带
   X-Bridge-Token；服务端未启动、Token 错误或证书/指纹不匹配时显示未连接；
 - 常驻前台通知显示客户端运行与连接状态，状态变化时刷新通知，点击通知
-  打开应用；服务返回 START_STICKY；
+  打开应用；服务在非手动停止路径返回 START_STICKY，被回收重建后恢复
+  轮询与通知；
+- BridgeService.onCreate 获取 tag 为 ShizukuBridge::poll 的
+  PARTIAL_WAKE_LOCK，超时 10 分钟，每轮轮询成功续期，onDestroy 与停止
+  流程释放；健康检查/命令轮询周期为 5 秒，仍使用单线程 daemon 调度器；
+- 应用启动时未豁免电池优化会弹窗说明，确认后打开带 package URI 的
+  ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS，异常回退应用详情页；
+  点击暂不/取消后写入 bridge_ui_prefs 的 battery_optimization_prompted，
+  不再重复弹窗；
 - 服务端启动且 Token 匹配时显示“已连接”，日志记录 /api/hello 200，
   前台通知显示已连接；
 - 服务端收到 /sbl vibrate 或 POST /api/vibrate 后返回 queued=true 和

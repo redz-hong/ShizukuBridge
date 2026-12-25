@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -39,6 +40,7 @@ class BridgeService : Service() {
 
     @Volatile
     private var healthExecutor: ScheduledExecutorService? = null
+    private var pollWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +52,7 @@ class BridgeService : Service() {
         shizukuHelper = ShizukuHelper(app)
         capabilityExecutor = CapabilityExecutor(app, shizukuHelper, notificationHelper)
         keepAliveManager = DhizukuKeepAliveManager(app)
+        acquirePollWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -59,9 +62,19 @@ class BridgeService : Service() {
             shutdownService("manual_stop")
             return START_NOT_STICKY
         }
+        return try {
+            startOrRefresh(action)
+        } catch (t: Throwable) {
+            Log.e(TAG, "处理客户端服务启动请求异常 action=$action", t)
+            shutdownService("start_failed")
+            START_STICKY
+        }
+    }
 
+    private fun startOrRefresh(action: String?): Int {
         if (shuttingDown.get()) {
-            return START_NOT_STICKY
+            // 非手动停止期间始终返回 START_STICKY，让系统稍后重建服务。
+            return START_STICKY
         }
 
         if (action == ACTION_REFRESH_KEEPALIVE && isRunning) {
@@ -77,7 +90,8 @@ class BridgeService : Service() {
 
         if (!startForegroundSafely()) {
             shutdownService("foreground_start_failed")
-            return START_NOT_STICKY
+            // 前台启动失败时也返回 START_STICKY，等待系统回收后重建恢复轮询与通知。
+            return START_STICKY
         }
 
         isRunning = true
@@ -136,6 +150,7 @@ class BridgeService : Service() {
             if (parsedOk) {
                 isConnected = true
                 lastError = ""
+                renewPollWakeLock()
                 if (!previousConnected) {
                     Log.i(TAG, "已连接 ShizukuBridgeLib HTTPS 服务：$TARGET_URL")
                 }
@@ -176,6 +191,7 @@ class BridgeService : Service() {
             }
             return
         }
+        renewPollWakeLock()
         for (command in poll.commands) {
             executeRemoteCommand(command)
         }
@@ -241,6 +257,45 @@ class BridgeService : Service() {
         return filtered.ifBlank { "unknown" }
     }
 
+    /**
+     * 获取/续期 PARTIAL_WAKE_LOCK：息屏后阻止 CPU 休眠，保证定时 HTTPS 轮询执行。
+     * 超时自动释放，每次轮询成功后重新 acquire 续期。
+     */
+    private fun acquirePollWakeLock() {
+        try {
+            val powerManager = getSystemService(PowerManager::class.java) ?: run {
+                Log.w(TAG, "无法获取 PowerManager，跳过轮询 WakeLock")
+                return
+            }
+            val wakeLock = pollWakeLock ?: powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                POLL_WAKE_LOCK_TAG
+            ).apply {
+                setReferenceCounted(false)
+            }.also { pollWakeLock = it }
+            wakeLock.acquire(POLL_WAKE_LOCK_TIMEOUT_MS)
+        } catch (t: Throwable) {
+            Log.w(TAG, "获取轮询 WakeLock 失败", t)
+        }
+    }
+
+    private fun renewPollWakeLock() {
+        acquirePollWakeLock()
+    }
+
+    private fun releasePollWakeLock() {
+        val wakeLock = pollWakeLock
+        pollWakeLock = null
+        if (wakeLock == null) return
+        try {
+            if (wakeLock.isHeld) {
+                wakeLock.release()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "释放轮询 WakeLock 失败", t)
+        }
+    }
+
     private fun startForegroundSafely(): Boolean {
         return try {
             val notification = notificationHelper.buildForegroundNotification(
@@ -280,6 +335,7 @@ class BridgeService : Service() {
             executor?.shutdownNow()
         } catch (_: Throwable) {
         }
+        releasePollWakeLock()
 
         try {
             keepAliveManager.stop(releasePolicies = reason == "manual_stop")
@@ -353,6 +409,7 @@ class BridgeService : Service() {
             keepAliveManager.stop(releasePolicies = false)
         } catch (_: Throwable) {
         }
+        releasePollWakeLock()
 
         super.onDestroy()
     }
@@ -373,7 +430,9 @@ class BridgeService : Service() {
         const val DEFAULT_PORT = 47110
         const val TARGET_URL = "https://$HOST:$DEFAULT_PORT"
 
-        private const val HEALTH_CHECK_INTERVAL_SECONDS = 10L
+        private const val HEALTH_CHECK_INTERVAL_SECONDS = 5L
+        private const val POLL_WAKE_LOCK_TAG = "ShizukuBridge::poll"
+        private const val POLL_WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
 
         /** 启动/唤醒客户端前台服务；应用启动、开机广播和应用更新广播都会调用。 */
         fun start(context: Context): Boolean {
