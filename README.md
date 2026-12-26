@@ -29,7 +29,7 @@
 Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在独立的 JVM 中，无法直接访问 Android 系统能力。现在由 **`ShizukuBridgeLib`** 在 Minecraft 进程中启动本地 HTTPS 服务（默认 `127.0.0.1:47110`），**`ShizukuBridge`** 则作为 Android 侧 HTTPS 客户端连接该服务并携带共享 Token 进行鉴权。
 
 - 包名：`com.hongzhong.shizukubridge`
-- 当前版本：`1.4.0`（versionCode 9）
+- 当前版本：`1.4.1`（versionCode 10）
 - 技术栈：Kotlin 2.0.21 · 传统 View + XML · Android 内置 `HttpsURLConnection` / `org.json` / Android Keystore · Shizuku 13.1.5 · Dhizuku API 2.5.4
 - 网络角色：**仅作为 HTTPS 客户端**，不再在 Android 侧监听 HTTP/HTTPS 端口
 - 体积小巧：无 AndroidX UI、无 Compose、无 OkHttp、无 NanoHTTPD、无 Gson
@@ -46,7 +46,8 @@ Minecraft Java 版（含 PojavLauncher / FCL 等移动端启动器）运行在�
 - **哑终端安全模型**：所有 Shell 白名单/安全校验 100% 在 Minecraft 服务端 `ShizukuBridgeLib` 完成，客户端不做安全策略判断。普通模式（`devMode=false`）绝不使用 `sh -c`，只用 `ProcessBuilder` 字符串数组执行服务端结构化下发的 `binary`/`fixedArgs`/`userArgs`，强制把二进制名映射为 `/system/bin/...` 绝对路径，并在固定选项与用户参数间插入 `--`；只有服务端明确标记 `devMode=true`（作者模式）时才使用 `/system/bin/sh -c`，且服务端会在每次执行前向全服广播红色警告 `警告 作者模式 正在执行高危命令 <命令>`。
 - **仅本机通信**：目标固定为回环地址 `127.0.0.1`，关闭明文流量（`usesCleartextTraffic="false"`）。
 - **Token 界面管理**：默认脱敏显示 Token，支持点击眼睛图标显示/隐藏、长按复制及「复制 Token」按钮；仍保留手动「停止服务 / 启动服务」作为可选控制。
-- **应用介绍弹窗**：界面右上角提供「应用介绍」按钮，弹窗展示应用定位、HTTPS/Token 安全机制、自动启动与通知守护、Shizuku/Dhizuku 权限来源和当前版本号。
+- **更多菜单与关于**：界面右上角为三个点「更多」按钮，点击展开菜单：「关于」（展示应用定位、HTTPS/Token 安全机制、自动启动与通知守护、Shizuku/Dhizuku 权限来源和当前版本号，并修复了关于文案 `%` 未转义导致的闪退）与「GitHub 源码」（在浏览器打开 `https://github.com/redz-hong/ShizukuBridge`）。
+- **本机能力开关界面**：主界面提供「本地能力开关」卡片，可为通知、震动、TTS、剪贴板和 Shizuku 命令执行逐项开启/关闭，状态直接保存在 SharedPreferences 的 `cap_*` 键，无需连接服务端即可修改；TTS 与 Shell 默认关闭，开启后客户端才会执行对应任务。
 - **低内存占用**：单线程 daemon 健康检查调度器、20 条内存环形请求日志，不写请求日志文件。
 - **Shizuku / Dhizuku 权限状态与切换**：界面顶部可在 Shizuku（ADB/root 模型）与 Dhizuku（DeviceOwner 设备所有者模型）间切换并记住选择；独立检测各自四态，未授权时可直接发起对应授权请求。两种权限来源相互独立，切换不影响 HTTPS 客户端服务与 Token。
 - **FCL 原生库插件识别**：Manifest 声明 `FCLNativePlugin` 元数据，可在 FCL 插件管理中被识别；不注入环境变量、不启动或停止本服务。
@@ -340,6 +341,7 @@ ShizukuBridge/
 
 ## 版本记录
 
+- **1.4.1**（versionCode 10）：修复点击应用介绍时因 `intro_message` 中 `%` 未转义导致 `getString(..., args)` 抛异常而闪退；将右上角「应用介绍」按钮改为三个点「更多」弹出菜单（含「关于」与指向 `https://github.com/redz-hong/ShizukuBridge` 的「GitHub 源码」）；主界面新增可见的「本地能力开关」卡片（通知/震动/TTS/剪贴板/Shell），直接读写已有 `cap_*` 偏好。
 - **1.4.0**（versionCode 9）：新增 TTS（支持 rate/pitch/volume）、自定义通知（高优先级与自定义提示音）、服务端严格 Shell 白名单与作者模式（PBKDF2-HMAC-SHA256 210000 次迭代、仅内存状态、全服红色警告）；新增 `ShellExecutor` 哑终端执行器（普通模式 `ProcessBuilder` 字符串数组、绝对路径固定映射、`--` 隔离选项，绝不使用 `sh -c`；作者模式使用 `/system/bin/sh -c`）；`/api/commands/poll` 携带 `devMode` 与任务类型，Shell 结构化 `stdout`/`stderr`/`exitCode` 回传并由服务端打印到 Minecraft 聊天栏。
 - **1.3.1**（versionCode 8）：修复息屏后后台轮询被冻结导致命令延迟执行：`BridgeService` 增加 `PARTIAL_WAKE_LOCK`（tag `ShizukuBridge::poll`，10 分钟超时，每次轮询成功续期，`onDestroy`/停止释放）；应用启动时检查电池优化状态，未豁免时弹窗引导到带 `package:` URI 的系统电池优化白名单设置页（异常回退应用详情，拒绝/取消后不重复弹窗）；健康检查与命令轮询间隔由 10 秒缩短为 5 秒；加固 `onStartCommand`，除手动停止外统一返回 `START_STICKY`，系统回收重建后自动恢复轮询与通知。
 - **1.3.0**（versionCode 7）：新增 Dhizuku（DeviceOwner）后台保活机制：客户端服务默认通过 Dhizuku UserService 绑定执行 `setUserControlDisabledPackages`（防强行停止/清除数据并豁免 App Standby）、Android 15+ 反射 `setApplicationExemptions`（休眠/电源/后台启动限制豁免）与 Android 13+ 通知权限自动授予；界面新增保活开关与实时状态展示，关闭开关或手动停止服务时恢复应用管控与系统应用豁免，全部调用异常捕获并按系统版本降级。修复 Dhizuku-API 2.5.4 `DhizukuUserServiceArgs` 缺少 `androidx.core.os.BundleCompat` 依赖导致的绑定 `NoClassDefFoundError`，随应用提供最小兼容实现。

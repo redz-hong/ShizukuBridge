@@ -19,8 +19,11 @@
     <string name="battery_optimization_confirm">去设置</string>
     <string name="battery_optimization_decline">暂不</string>
     <string name="battery_optimization_failed">无法打开电池优化设置，请在系统设置中手动允许后台运行</string>
-    <string name="intro_button">应用介绍</string>
-    <string name="intro_title">应用介绍</string>
-    <string name="intro_message">ShizukuBridge 是 Minecraft Java 版本地 HTTPS 桥接的 Android 客户端，配合 ShizukuBridgeLib 模组使用。\n\n• 仅作为 HTTPS 客户端连接 https://127.0.0.1:47110，固定信任证书并强制 TLS 1.2/1.3\n• 共享 Token 由 SecureRandom 生成并校验随机性，使用 Android Keystore AES-256-GCM 加密保存\n• 应用启动、开机及应用更新后自动运行前台服务，常驻通知守护后台进程并显示连接状态\n• 息屏后台保活：PARTIAL_WAKE_LOCK（10 分钟超时、轮询成功自动续期）与电池优化白名单引导，每 5 秒执行健康检查并拉取服务端命令\n• 支持通过 Dhizuku（Device Owner）启用后台保活：禁止用户强行停止/清除数据并豁免 App Standby，Android 15+ 豁免休眠/电源限制并自动授予通知权限\n• 轮询服务端下发的震动/提示音/TTS/通知/Shell 任务并在本机执行、回传结果（含 Shell 结构化 stdout/stderr/exitCode），执行记录显示在应用日志中
-• Shell 白名单与作者模式校验 100% 由 Minecraft 服务端完成，客户端为哑终端：普通模式使用绝对路径与字符串数组执行且禁用 sh -c，作者模式按服务端标记执行\n• 支持在 Shizuku（ADB/root）与 Dhizuku（Device Owner）权限来源间切换并检测状态\n• 不监听任何本地端口，请求日志仅保存在内存中，不写入请求内容\n\n当前版本：%1$s</string>
+    <string name="more_button_desc">更多</string>
+    <string name="menu_about">关于</string>
+    <string name="menu_github">GitHub 源码</string>
+    <string name="about_title">关于 ShizukuBridge</string>
+    <string name="capability_title">本地能力开关</string>
+    <string name="capability_hint">仅控制本机是否响应服务端下发的对应任务；TTS 与 Shell 默认关闭，开启后才会执行。</string>
+    <string name="intro_message">ShizukuBridge 是 Minecraft Java 版本地 HTTPS 桥接的 Android 客户端，配合 ShizukuBridgeLib 模组使用。\n\n• 仅作为 HTTPS 客户端连接 https://127.0.0.1:47110，固定信任证书并强制 TLS 1.2/1.3\n• 共享 Token 由 SecureRandom 生成并校验随机性，使用 Android Keystore AES-256-GCM 加密保存\n• 应用启动、开机及应用更新后自动运行前台服务，常驻通知守护后台进程并显示连接状态\n• 息屏后台保活：PARTIAL_WAKE_LOCK（10 分钟超时、轮询成功自动续期）与电池优化白名单引导，每 5 秒执行健康检查并拉取服务端命令\n• 支持通过 Dhizuku（Device Owner）启用后台保活：禁止用户强行停止/清除数据并豁免 App Standby，Android 15+ 豁免休眠/电源限制并自动授予通知权限\n• 轮询服务端下发的震动/提示音/TTS/通知/Shell 任务并在本机执行、回传结果（含 Shell 结构化 stdout/stderr/exitCode），执行记录显示在应用日志中\n• Shell 白名单与作者模式校验 100%% 由 Minecraft 服务端完成，客户端为哑终端：普通模式使用绝对路径与字符串数组执行且禁用 sh -c，作者模式按服务端标记执行\n• 支持在 Shizuku（ADB/root）与 Dhizuku（Device Owner）权限来源间切换并检测状态\n• 不监听任何本地端口，请求日志仅保存在内存中，不写入请求内容\n\n当前版本：%1$s</string>
 </resources>

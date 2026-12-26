@@ -12,7 +12,7 @@ ShizukuBridge —— 当前代码功能总结
   ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
-- 版本：versionName 1.4.0，versionCode 9
+- 版本：versionName 1.4.1，versionCode 10
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
 - CI：.github/workflows/android-ci.yml（GitHub Actions，push/PR/手动触发，
@@ -533,7 +533,7 @@ ShizukuBridge —— 当前代码功能总结
     启用/服务运行/保活级别显示已生效（绿色）、等待（橙色）、
     失败（红色）或已停用（灰色），并展示具体策略明细或失败原因；
   * Dhizuku 权限请求回调成功后同时触发一次保活刷新；
-  * 在应用介绍弹窗中同步说明 Dhizuku 后台保活机制。
+  * 在关于弹窗中同步说明 Dhizuku 后台保活机制。
 - 电池优化白名单引导：
   * MainActivity.onCreate 启动时通过 PowerManager.isIgnoringBatteryOptimizations
     检查本应用是否已豁免电池优化，异常捕获并记录日志；
@@ -546,13 +546,25 @@ ShizukuBridge —— 当前代码功能总结
   * 用户点击“暂不”、取消/关闭弹窗或确认去设置后，在 bridge_ui_prefs
     写入 battery_optimization_prompted=true，拒绝后不重复弹窗；
   * Manifest 声明 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 权限。
-- 应用介绍弹窗：
-  * 界面右上角提供「应用介绍」按钮（introButton）；
-  * 点击使用平台 AlertDialog 展示 intro_message，内容包含：
-    客户端定位、HTTPS 证书固定与 TLS 1.2/1.3、Token 随机生成与
-    Android Keystore AES-256-GCM 加密保存、自启动与常驻通知守护、
-    Shizuku/Dhizuku 权限来源、不监听本地端口与日志仅存内存等说明；
-  * 弹窗末尾通过 PackageManager 动态读取并显示当前 versionName。
+- 右上角更多菜单与关于弹窗：
+  * 界面右上角为三个点 ImageButton（moreButton，矢量图标 ic_more_vert）；
+  * 点击弹出 PopupMenu（res/menu/menu_main.xml），菜单项为：
+    - 「关于」（action_about）：使用平台 AlertDialog 展示关于文案；
+    - 「GitHub 源码」（action_github）：通过 ACTION_VIEW 打开
+      https://github.com/redz-hong/ShizukuBridge，异常时 Toast 提示；
+  * 关于文案 intro_message 包含客户端定位、HTTPS 证书固定与 TLS 1.2/1.3、
+    Token 随机生成与 Android Keystore AES-256-GCM 加密保存、自启动与
+    常驻通知守护、Shizuku/Dhizuku 权限来源、不监听本地端口与日志仅存内存等；
+    文案中的 `100%` 已转义为 `100%%`，修复 getString(..., args) 格式化
+    抛异常导致点击即闪退的问题；
+  * 关于弹窗末尾通过 PackageManager 动态读取并显示当前 versionName。
+- 本地能力开关：
+  * 主界面状态卡片下方提供「本地能力开关」卡片（capabilityContainer），
+    遍历 Capability.entries 动态生成复选框（通知/震动/TTS/剪贴板/
+    Shizuku 命令执行），显示名称与说明；
+  * 勾选状态直接读写 SharedPreferences bridge_prefs 的 cap_* 键，
+    无需连接服务端即可修改；TTS 与 Shell 默认关闭，开启后客户端才执行
+    对应任务；该开关仅为本机用户授权，不参与服务端 Shell 白名单校验。
 - 状态卡片：
   * 状态行标题按权限来源显示“Shizuku 状态”或“Dhizuku 状态”，通过
     PrivilegeManager.detectState 展示四态（ShizukuHelper / DhizukuHelper）：
@@ -753,7 +765,7 @@ app/src/main/：
   未知路径 404、非法 JSON 400、Base64 校验、文件读写/自动建目录/覆盖
   截断、缺失文件返回 null、提示音/震动入队与命令队列轮询/结果回传、
   /api/shutdown 停止服务；
-- ShizukuBridge：v1.4.0（versionCode 9）执行
+- ShizukuBridge：v1.4.1（versionCode 10）执行
   ./gradlew assembleDebug assembleRelease --console=plain --offline
   构建通过（BUILD SUCCESSFUL）；gradle.properties 配置
   android.builder.sdkDownload=false 避免配置阶段联网拉取 SDK 清单；
@@ -842,7 +854,8 @@ app/src/main/：
 - DhizukuKeepAliveUserService 在 Release 中保留完整类名与 (Context)
   构造器，可在 Dhizuku 进程被反射加载，私有 Binder 协议事务可返回
   应用/解除结果；系统能力不支持或调用失败时仅降级显示错误，不崩溃；
-- 界面右上角显示「应用介绍」按钮，点击弹出应用介绍与当前版本号；
+- 界面右上角显示三个点「更多」按钮，点击展开「关于」与「GitHub 源码」菜单；关于弹窗显示应用介绍与当前版本号；
+- 界面提供本地能力开关（通知/震动/TTS/剪贴板/Shell），持久化于 cap_* 偏好；
 - 界面可显示/隐藏并复制 Token，可复制唤醒命令；
 - 界面“权限来源”可在 Shizuku / Dhizuku 间切换，选择保存于
   bridge_ui_prefs 的 privilege_provider，重建界面/重启应用后保持；

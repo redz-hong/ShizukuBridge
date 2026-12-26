@@ -21,6 +21,8 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
@@ -31,7 +33,8 @@ import android.widget.Toast
  */
 class MainActivity : Activity() {
 
-    private lateinit var introButton: Button
+    private lateinit var moreButton: ImageButton
+    private lateinit var capabilityContainer: LinearLayout
     private lateinit var statusProviderLabel: TextView
     private lateinit var statusProvider: TextView
     private lateinit var providerHint: TextView
@@ -79,7 +82,8 @@ class MainActivity : Activity() {
     }
 
     private fun bindViews() {
-        introButton = findViewById(R.id.introButton)
+        moreButton = findViewById(R.id.moreButton)
+        capabilityContainer = findViewById(R.id.capabilityContainer)
         statusProviderLabel = findViewById(R.id.statusProviderLabel)
         statusProvider = findViewById(R.id.statusProvider)
         providerHint = findViewById(R.id.providerHint)
@@ -107,11 +111,39 @@ class MainActivity : Activity() {
         syncingKeepAliveCheck = true
         dhizukuKeepAliveCheck.isChecked = DhizukuKeepAliveManager.isEnabled(this)
         syncingKeepAliveCheck = false
+        setupCapabilitySwitches()
+    }
+
+    /**
+     * 展示本机能力开关：这些开关只决定本机是否响应服务端下发的对应任务，
+     * 不是安全校验（Shell 白名单等安全策略 100% 在 Minecraft 服务端完成）。
+     * 开关直接持久化在 SharedPreferences 的 cap_* 键中，无需连接服务端即可修改。
+     */
+    private fun setupCapabilitySwitches() {
+        capabilityContainer.removeAllViews()
+        for (capability in Capability.entries) {
+            val checkBox = CheckBox(this).apply {
+                text = "${capability.displayName}：${capability.description}"
+                textSize = 13f
+                setTextColor(getColor(R.color.bridge_text))
+                minHeight = 40
+                isChecked = Capability.isEnabled(this@MainActivity, capability)
+                setOnCheckedChangeListener { _, checked ->
+                    Capability.setEnabled(applicationContext, capability, checked)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "${capability.displayName}已${if (checked) "开启" else "关闭"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            capabilityContainer.addView(checkBox)
+        }
     }
 
     private fun setupListeners() {
-        introButton.setOnClickListener {
-            showIntroDialog()
+        moreButton.setOnClickListener {
+            showOverflowMenu()
         }
 
         providerGroup.setOnCheckedChangeListener { _, checkedId ->
@@ -526,12 +558,50 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showIntroDialog() {
+    private fun showOverflowMenu() {
+        val popup = PopupMenu(this, moreButton)
+        popup.menuInflater.inflate(R.menu.menu_main, popup.menu)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_about -> {
+                    showAboutDialog()
+                    true
+                }
+                R.id.action_github -> {
+                    openGithubSource()
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun showAboutDialog() {
+        val message = try {
+            getString(R.string.intro_message, appVersionName())
+        } catch (t: Throwable) {
+            Log.w("ShizukuBridge", "格式化关于信息失败", t)
+            getString(R.string.intro_message).replace("%1\$s", appVersionName())
+        }
         AlertDialog.Builder(this)
-            .setTitle(R.string.intro_title)
-            .setMessage(getString(R.string.intro_message, appVersionName()))
+            .setTitle(R.string.about_title)
+            .setMessage(message)
             .setPositiveButton(android.R.string.ok, null)
             .show()
+    }
+
+    private fun openGithubSource() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_REPO_URL)))
+        } catch (t: Throwable) {
+            Log.w("ShizukuBridge", "打开 GitHub 源码页失败", t)
+            Toast.makeText(
+                this,
+                "无法打开浏览器：$GITHUB_REPO_URL",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun appVersionName(): String {
@@ -542,9 +612,9 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            info.versionName ?: "1.3.1"
+            info.versionName ?: "1.4.1"
         } catch (_: Throwable) {
-            "1.3.1"
+            "1.4.1"
         }
     }
 
@@ -565,5 +635,6 @@ class MainActivity : Activity() {
         private const val REFRESH_INTERVAL_MILLIS = 1_000L
         private const val WAKE_COMMAND =
             "adb shell am start-foreground-service -n com.hongzhong.shizukubridge/.BridgeService -a com.hongzhong.shizukubridge.action.WAKE"
+        private const val GITHUB_REPO_URL = "https://github.com/redz-hong/ShizukuBridge"
     }
 }

@@ -40,17 +40,15 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <Button
-                android:id="@+id/introButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+            <ImageButton
+                android:id="@+id/moreButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:layout_marginStart="8dp"
-                android:minWidth="0dp"
-                android:minHeight="36dp"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:text="@string/intro_button"
-                android:textSize="12sp" />
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/more_button_desc"
+                android:padding="8dp"
+                android:src="@drawable/ic_more_vert" />
         </LinearLayout>
 
         <!-- 状态卡片 -->
@@ -282,6 +280,39 @@
                 android:text="@string/token_hint"
                 android:textColor="@color/bridge_secondary"
                 android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- 本地能力开关 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/capability_title"
+                android:textColor="@color/bridge_text"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/capability_hint"
+                android:textColor="@color/bridge_secondary"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:id="@+id/capabilityContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="vertical" />
         </LinearLayout>
 
         <!-- 控制区 -->
