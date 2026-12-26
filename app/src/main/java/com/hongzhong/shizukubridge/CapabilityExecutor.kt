@@ -36,7 +36,7 @@ class CapabilityExecutor(
     private val notificationHelper: NotificationHelper
 ) {
     private val appContext = context.applicationContext
-    private val shellExecutor = ShellExecutor()
+    private val shellExecutor = ShellExecutor(shizukuHelper)
 
     @Volatile
     private var tts: TextToSpeech? = null

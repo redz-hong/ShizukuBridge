@@ -612,9 +612,9 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            info.versionName ?: "1.4.1"
+            info.versionName ?: "1.4.2"
         } catch (_: Throwable) {
-            "1.4.1"
+            "1.4.2"
         }
     }
 

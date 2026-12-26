@@ -132,15 +132,19 @@ class ShizukuHelper(context: Context) {
     }
 
     /**
-     * 通过 Shizuku RemoteShell 执行一条命令。
-     * 命令已由 SecurityGuard 做长度与黑名单校验，这里负责 10 秒超时强制销毁。
+     * 通过 Shizuku 远程进程直接执行结构化参数数组（等价于远程 ProcessBuilder(argv)），
+     * 不经过本地 Shell，也不以应用自身 untrusted_app 身份执行。
+     * 普通模式由 ShellExecutor 传入绝对路径与参数；作者模式传入 /system/bin/sh -c。
      */
-    fun runShell(command: String, timeoutSeconds: Long = 10L): ShellResult {
+    fun runProcess(argv: List<String>, timeoutSeconds: Long = 10L): ShellResult {
+        if (argv.isEmpty()) {
+            return ShellResult.Failure(400, "empty_command")
+        }
         return try {
             if (refresh() != ShizukuState.READY) {
                 return ShellResult.Failure(503, "shizuku_not_ready")
             }
-            val process = createRemoteProcess(command)
+            val process = createRemoteProcess(argv)
                 ?: return ShellResult.Failure(503, "shizuku_error")
             executeProcess(process, timeoutSeconds)
         } catch (t: Throwable) {
@@ -149,8 +153,17 @@ class ShizukuHelper(context: Context) {
         }
     }
 
-    private fun createRemoteProcess(command: String): Process? {
-        // 官方 Shizuku 13.1.5 的 newProcess 是私有静态方法，通过反射调用。
+    /**
+     * 历史接口：通过 Shizuku 远程进程执行 /system/bin/sh -c <command>。
+     * 新的客户端 Shell 任务应调用 [runProcess] 并自行传入结构化 argv。
+     */
+    fun runShell(command: String, timeoutSeconds: Long = 10L): ShellResult {
+        return runProcess(listOf("/system/bin/sh", "-c", command), timeoutSeconds)
+    }
+
+    private fun createRemoteProcess(argv: List<String>): Process? {
+        // 官方 Shizuku 13.1.5 的 newProcess(String[] cmd, String[] env, String dir)
+        // 是私有静态方法，通过反射调用；直接传入参数数组，避免本地 Shell 解释。
         val stringArrayClass = arrayOf<String>().javaClass
         val method = Shizuku::class.java.getDeclaredMethod(
             "newProcess",
@@ -159,7 +172,7 @@ class ShizukuHelper(context: Context) {
             String::class.java
         )
         method.isAccessible = true
-        val result = method.invoke(null, arrayOf("sh", "-c", command), null, null)
+        val result = method.invoke(null, argv.toTypedArray(), null, null)
         return result as? Process
     }
 

@@ -12,7 +12,7 @@ ShizukuBridge —— 当前代码功能总结
   ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
-- 版本：versionName 1.4.1，versionCode 10
+- 版本：versionName 1.4.2，versionCode 11
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
 - CI：.github/workflows/android-ci.yml（GitHub Actions，push/PR/手动触发，
@@ -81,9 +81,11 @@ ShizukuBridge —— 当前代码功能总结
        playSystemSound → RingtoneManager（失败回退 ToneGenerator）
        tts → 检查 cap_tts → TextToSpeech（rate/pitch/volume）
        notify → 检查 cap_notify → NotificationManager（高优先级/自定义提示音）
-       shell → 检查 cap_shizuku_exec → ShellExecutor：
-               普通模式 ProcessBuilder 字符串数组 + /system/bin 绝对路径映射 + -- 分隔
-               作者模式（服务端标记 devMode=true）→ /system/bin/sh -c
+       shell → 检查 cap_shizuku_exec → ShellExecutor → ShizukuHelper.runProcess：
+               通过 Shizuku newProcess 远程进程执行（本地 untrusted_app 不直接执行）
+               普通模式参数数组 + /system/bin 绝对路径映射 + -- 分隔，不用 sh -c
+               作者模式（服务端标记 devMode=true）→ 远程 /system/bin/sh -c
+               Shizuku 未就绪返回 503 shizuku_not_ready
     → 客户端日志记录 /api/commands/<action> 与耗时
     → POST /api/commands/result 回传结果（Shell 附 stdout/stderr/exitCode）
     → 客户端解析响应并更新连接状态、记录内存请求日志。
@@ -164,10 +166,12 @@ ShizukuBridge —— 当前代码功能总结
      * notify：检查 Capability.NOTIFY（cap_notify），校验 priority/sound，
        调用 NotificationHelper.showNotification（高优先级通道与自定义提示音 URI）；
      * shell：检查 Capability.SHIZUKU_EXEC（cap_shizuku_exec），交给
-       ShellExecutor.executeShell；普通模式绝不使用 sh -c，按服务端结构化
-       binary/fixedArgs/userArgs 通过固定映射绝对路径 + ProcessBuilder 数组执行，
-       固定选项与用户参数间插入 --；仅 payload.devMode=true 时才用
-       /system/bin/sh -c 执行原始 command；
+       ShellExecutor.executeShell；所有命令均通过 ShizukuHelper.runProcess()
+       调用 Shizuku newProcess 远程进程执行，本地应用不直接 ProcessBuilder；
+       普通模式绝不使用 sh -c，按服务端结构化 binary/fixedArgs/userArgs 通过
+       固定映射绝对路径 + 参数数组执行，固定选项与用户参数间插入 --；
+       仅 payload.devMode=true 时才经 Shizuku 执行 /system/bin/sh -c 原始 command；
+       Shizuku 未就绪时返回 503 shizuku_not_ready；
    - 执行结果通过 POST /api/commands/result 回传 id/ok/status/detail/
      durationMs，Shell 额外回传 stdout/stderr/exitCode；每条命令在
      LogBuffer 记录 /api/commands/<action>
@@ -462,9 +466,10 @@ ShizukuBridge —— 当前代码功能总结
    - 命令队列仅保存在服务端内存，客户端仅执行服务端下发动作
      vibrate/playSystemSound/tts/notify/shell，未知动作返回 400 unsupported_action；
    - 客户端是哑终端：Shell 白名单/作者模式校验 100% 在 Minecraft 服务端完成，
-     客户端不包含任何 Shell 白名单/黑名单安全判断；普通模式绝不使用 sh -c，
-     只用固定表把 binary 映射为 /system/bin 绝对路径并用 ProcessBuilder 字符串
-     数组执行，固定选项与用户参数间插入 --，防止 PATH/符号链接/重命名与参数注入；
+     客户端不包含任何 Shell 白名单/黑名单安全判断；所有 Shell 通过 Shizuku
+     newProcess 远程进程执行，本地 untrusted_app 不直接执行命令；普通模式绝不
+     使用 sh -c，只用固定表把 binary 映射为 /system/bin 绝对路径并用参数数组执行，
+     固定选项与用户参数间插入 --，防止 PATH/符号链接/重命名与参数注入；
    - 作者模式 devMode 仅在服务端内存保存（硬编码随机盐 + PBKDF2-HMAC-SHA256
      210000 次迭代哈希 + 恒定时间比较），MC 重启自动失效；客户端仅在服务端
      下发 devMode=true 时使用 /system/bin/sh -c。
@@ -739,8 +744,9 @@ app/src/main/：
                                （应用管控锁定、Android 15+ 系统应用豁免、通知权限授予）
   * Capability.kt             本地用户能力开关（notify/vibrate/tts/clipboard/shizuku_exec）
   * CapabilityExecutor.kt     服务端任务分发执行：vibrate/playSystemSound/tts/notify/shell
-  * ShellExecutor.kt          哑终端 Shell 执行器：固定绝对路径映射、-- 分隔、
-                               ProcessBuilder 数组执行（普通模式）/ /system/bin/sh -c（仅 devMode）
+  * ShellExecutor.kt          哑终端 Shell 执行器：通过 ShizukuHelper.runProcess
+                               调用 Shizuku 远程进程执行；固定绝对路径映射、-- 分隔、
+                               参数数组（普通模式）/ /system/bin/sh -c（仅 devMode）
   * SecurityGuard.kt / RateLimiter.kt  历史辅助模块
 - java/androidx/core/os/BundleCompat.java：
                                Dhizuku-API 2.5.4 引用但未声明依赖的
@@ -765,7 +771,7 @@ app/src/main/：
   未知路径 404、非法 JSON 400、Base64 校验、文件读写/自动建目录/覆盖
   截断、缺失文件返回 null、提示音/震动入队与命令队列轮询/结果回传、
   /api/shutdown 停止服务；
-- ShizukuBridge：v1.4.1（versionCode 10）执行
+- ShizukuBridge：v1.4.2（versionCode 11）执行
   ./gradlew assembleDebug assembleRelease --console=plain --offline
   构建通过（BUILD SUCCESSFUL）；gradle.properties 配置
   android.builder.sdkDownload=false 避免配置阶段联网拉取 SDK 清单；
@@ -836,9 +842,11 @@ app/src/main/：
   使用 NotificationManager 发送（high 映射 IMPORTANCE_HIGH，自定义提示音绑定到
   通道，受 cap_notify 开关控制）；
 - /sbl shell 普通模式仅白名单命令可入队，越界命令被服务端直接拒绝且客户端
-  永远不会收到；客户端执行时使用 /system/bin 绝对路径与 ProcessBuilder 字符串
+  永远不会收到；客户端所有 Shell 均通过 Shizuku 远程进程执行，本地
+  untrusted_app 不直接 ProcessBuilder；普通模式使用 /system/bin 绝对路径与参数
   数组，不出现 sh -c，固定选项与用户参数间带 --；作者模式经 PBKDF2 校验开启后
-  每次执行前全服广播红色警告，客户端按 devMode=true 用 /system/bin/sh -c 执行；
+  每次执行前全服广播红色警告，客户端按 devMode=true 通过 Shizuku 远程进程用
+  /system/bin/sh -c 执行；Shizuku 未就绪时返回 503 shizuku_not_ready；
 - Shell 执行完成回传 stdout/stderr/exitCode 后，Minecraft 聊天栏显示结构化结果；
 - 点击“停止服务”后前台通知移除、服务停止，不再执行健康检查；下次打开
   应用或重启后仍会自动启动；手动停止时若 Dhizuku 保活已连接，会先尝试
