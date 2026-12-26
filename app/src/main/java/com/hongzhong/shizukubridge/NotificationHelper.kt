@@ -8,6 +8,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import java.util.concurrent.atomic.AtomicInteger
@@ -105,27 +108,35 @@ class NotificationHelper(context: Context) {
 
     /**
      * 发送 /api/notify 请求的通知。
-     * 通道 importance 按 priority 映射：low / default / high。
+     * 通道 importance 按 priority 映射：low / default / high（high 使用 IMPORTANCE_HIGH）。
+     * sound 支持 default/notification/alarm/ringtone/none 或 content:// / android.resource:// URI；
+     * Android 8+ 的声音属性绑定在 NotificationChannel 上，声音变化时重建通道以生效。
      */
     fun showNotification(
         title: String,
         text: String,
         channel: String,
-        priority: String
+        priority: String,
+        sound: String = ""
     ): Boolean {
         if (!hasNotificationPermission()) return false
         val channelId = sanitizeChannelId(channel)
         val importance = priorityToImportance(priority)
-        ensureRequestChannel(channelId, importance, priority)
+        val soundUri = resolveSoundUri(sound)
+        ensureRequestChannel(channelId, importance, priority, soundUri)
 
         return try {
-            val notification = Notification.Builder(appContext, channelId)
+            val builder = Notification.Builder(appContext, channelId)
                 .setSmallIcon(R.drawable.ic_stat_bridge)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))
+                .setPriority(priorityToNotificationPriority(priority))
                 .setAutoCancel(true)
-                .build()
+            if (soundUri != null) {
+                builder.setSound(soundUri, AUDIO_ATTRIBUTES)
+            }
+            val notification = builder.build()
             notificationManager.notify(nextNotificationId.getAndIncrement(), notification)
             true
         } catch (t: Throwable) {
@@ -140,7 +151,12 @@ class NotificationHelper(context: Context) {
     fun showClipboardFallback(text: String): Boolean {
         if (!hasNotificationPermission()) return false
         val importance = NotificationManager.IMPORTANCE_DEFAULT
-        ensureRequestChannel(CHANNEL_CLIPBOARD, importance, "default")
+        ensureRequestChannel(
+            CHANNEL_CLIPBOARD,
+            importance,
+            "default",
+            resolveSoundUri("default")
+        )
         return try {
             val notification = Notification.Builder(appContext, CHANNEL_CLIPBOARD)
                 .setSmallIcon(R.drawable.ic_stat_bridge)
@@ -178,10 +194,15 @@ class NotificationHelper(context: Context) {
         }
     }
 
-    private fun ensureRequestChannel(channelId: String, importance: Int, priority: String) {
+    private fun ensureRequestChannel(
+        channelId: String,
+        importance: Int,
+        priority: String,
+        soundUri: Uri?
+    ) {
         val existing = notificationManager.getNotificationChannel(channelId)
-        if (existing != null && existing.importance != importance) {
-            // Android 创建通道后不能直接修改 importance，删除后重建以匹配请求优先级
+        if (existing != null && (existing.importance != importance || existing.sound != soundUri)) {
+            // Android 创建通道后不能直接修改 importance / 提示音，删除后重建以匹配请求。
             notificationManager.deleteNotificationChannel(channelId)
         }
         if (notificationManager.getNotificationChannel(channelId) == null) {
@@ -192,8 +213,50 @@ class NotificationHelper(context: Context) {
             }
             val channel = NotificationChannel(channelId, name, importance).apply {
                 description = "由外部请求创建的通知通道"
+                if (soundUri != null) {
+                    setSound(soundUri, AUDIO_ATTRIBUTES)
+                } else {
+                    setSound(null, null)
+                }
+                enableVibration(importance >= NotificationManager.IMPORTANCE_DEFAULT)
             }
             notificationManager.createNotificationChannel(channel)
+        }
+    }
+
+    /**
+     * 解析通知声音：仅接受内置提示音名称、none 或 content:// / android.resource:// URI；
+     * 其他未知值回退到默认通知音，避免访问任意 file:// 路径。
+     */
+    private fun resolveSoundUri(spec: String): Uri? {
+        val trimmed = spec.trim()
+        return when (trimmed.lowercase()) {
+            "", "default", "notification" ->
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            "alarm" -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            "ringtone" -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            "none", "silent", "off" -> null
+            else -> {
+                val parsed = try {
+                    Uri.parse(trimmed)
+                } catch (_: Throwable) {
+                    null
+                }
+                val scheme = parsed?.scheme?.lowercase()
+                if (parsed != null && (scheme == "content" || scheme == "android.resource")) {
+                    parsed
+                } else {
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                }
+            }
+        }
+    }
+
+    private fun priorityToNotificationPriority(priority: String): Int {
+        return when (priority.lowercase()) {
+            "low" -> Notification.PRIORITY_LOW
+            "high" -> Notification.PRIORITY_HIGH
+            else -> Notification.PRIORITY_DEFAULT
         }
     }
 
@@ -223,6 +286,10 @@ class NotificationHelper(context: Context) {
 
     companion object {
         private const val TAG = "ShizukuBridge"
+        private val AUDIO_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         const val CHANNEL_SERVICE = "bridge_service"
         const val CHANNEL_STATUS = "bridge_status"
         const val CHANNEL_CLIPBOARD = "bridge_clipboard"

@@ -3,7 +3,7 @@ ShizukuBridge —— 当前代码功能总结
 ====================================================================
 说明：本文件仅作为项目文档，位于项目根目录，不参与 Gradle 编译，
       也不会被打包进 APK（打包内容仅来自 app/src/main 与依赖）。
-整理时间：2026-12-25
+整理时间：2026-12-26
 
 --------------------------------------------------------------------
 一、项目基础信息
@@ -12,7 +12,7 @@ ShizukuBridge —— 当前代码功能总结
   ShizukuBridgeLib 模组使用）
 - 应用名：ShizukuBridge
 - 包名 / namespace / applicationId：com.hongzhong.shizukubridge
-- 版本：versionName 1.3.1，versionCode 8
+- 版本：versionName 1.4.0，versionCode 9
 - SDK：minSdk 26 / targetSdk 35 / compileSdk 35
 - 语言与界面：Kotlin 2.0.21，传统 View + XML（禁止 Compose）
 - CI：.github/workflows/android-ci.yml（GitHub Actions，push/PR/手动触发，
@@ -75,11 +75,17 @@ ShizukuBridge —— 当前代码功能总结
     → ShizukuBridgeLib LocalHttpsBridgeServer（读取请求体 → Token
        常量时间校验 → 路由 → 统一 JSON 响应）
     → 健康检查成功后 POST /api/commands/poll 拉取服务端命令
+    → 轮询响应解析 taskType/action、payload 与顶层 devMode
     → CapabilityExecutor.executeRemoteCommand：
        vibrate → 检查 cap_vibrate → VibrationEffect 本机震动
        playSystemSound → RingtoneManager（失败回退 ToneGenerator）
+       tts → 检查 cap_tts → TextToSpeech（rate/pitch/volume）
+       notify → 检查 cap_notify → NotificationManager（高优先级/自定义提示音）
+       shell → 检查 cap_shizuku_exec → ShellExecutor：
+               普通模式 ProcessBuilder 字符串数组 + /system/bin 绝对路径映射 + -- 分隔
+               作者模式（服务端标记 devMode=true）→ /system/bin/sh -c
     → 客户端日志记录 /api/commands/<action> 与耗时
-    → POST /api/commands/result 回传结果
+    → POST /api/commands/result 回传结果（Shell 附 stdout/stderr/exitCode）
     → 客户端解析响应并更新连接状态、记录内存请求日志。
 - 服务端由用户配置 Token 后启动（详细信息见
   ../ShizukuBridgeLib/README.md）；客户端负责连接、健康检查与执行
@@ -146,13 +152,25 @@ ShizukuBridge —— 当前代码功能总结
      状态码与耗时）；
    - /api/hello 成功后调用 BridgeHttpClient.pollCommands()，即
      POST /api/commands/poll（默认 max=16）；
+   - 解析轮询响应中的 commands（action 缺省回退 taskType）与 devMode；
+     shell 任务若 payload 缺少 devMode 则用顶层 devMode 补齐（不覆盖服务端值）；
    - 对返回的每条命令调用 CapabilityExecutor.executeRemoteCommand：
      * vibrate：检查 Capability.VIBRATE（cap_vibrate），把 milliseconds
        转为 waveform {0, ms} 后调用 executeVibrate（VibrationEffect）；
      * playSystemSound：校验 soundId，使用 RingtoneManager 按 soundId
        选择通知/铃声/闹钟默认音，失败回退 ToneGenerator；
+     * tts：检查 Capability.TTS（cap_tts），校验 rate/pitch/volume，
+       调用 TextToSpeech.speak（Bundle 传入 KEY_PARAM_VOLUME）；
+     * notify：检查 Capability.NOTIFY（cap_notify），校验 priority/sound，
+       调用 NotificationHelper.showNotification（高优先级通道与自定义提示音 URI）；
+     * shell：检查 Capability.SHIZUKU_EXEC（cap_shizuku_exec），交给
+       ShellExecutor.executeShell；普通模式绝不使用 sh -c，按服务端结构化
+       binary/fixedArgs/userArgs 通过固定映射绝对路径 + ProcessBuilder 数组执行，
+       固定选项与用户参数间插入 --；仅 payload.devMode=true 时才用
+       /system/bin/sh -c 执行原始 command；
    - 执行结果通过 POST /api/commands/result 回传 id/ok/status/detail/
-     durationMs；每条命令在 LogBuffer 记录 /api/commands/<action>
+     durationMs，Shell 额外回传 stdout/stderr/exitCode；每条命令在
+     LogBuffer 记录 /api/commands/<action>
      （如 /api/commands/vibrate）及状态码、耗时，失败/回传失败记录日志；
    - 更新 lastCheckedAt；连接/断开状态变化时写入 Log 并更新前台通知；
 5. 停止
@@ -258,9 +276,11 @@ ShizukuBridge —— 当前代码功能总结
   * vibrate(milliseconds)：POST /api/vibrate，成功返回
     data.queued == true（服务端入队交给 Android 客户端执行）
   * pollCommands(maxCommands=16)：POST /api/commands/poll，解析
-    data.commands 为 RemoteCommand(id, action, payload)
-  * reportCommandResult(id, ok, status, detail, durationMs)：
-    POST /api/commands/result，成功返回 data.recorded == true
+    data.commands 为 RemoteCommand(id, action/taskType, payload)，并解析
+    顶层 data.devMode 到 PollResult.devMode
+  * reportCommandResult(id, ok, status, detail, durationMs, stdout?, stderr?, exitCode?)：
+    POST /api/commands/result，按需附带结构化 stdout/stderr/exitCode，
+    成功返回 data.recorded == true
   * shutdown()：POST /api/shutdown，成功返回 data.bye == true
   * BridgeService 每轮使用 hello() 与 pollCommands()，执行命令后使用
     reportCommandResult()；其余封装备用。
@@ -290,7 +310,8 @@ ShizukuBridge —— 当前代码功能总结
      - 请求体可空或 {}；
      - 返回 data：version、service（"shizukubridge-lib"）、port、
        android（PlatformUtil.isAndroid()）、windows
-       （PlatformUtil.isWindows()）、pendingCommands、inFlightCommands。
+       （PlatformUtil.isWindows()）、pendingCommands、inFlightCommands、
+       devMode（服务端作者模式状态）。
 
   2. POST /api/readFile
      - 参数 path 必填，缺失/空返回 400 missing_path；
@@ -317,27 +338,53 @@ ShizukuBridge —— 当前代码功能总结
      - 返回 data：queued=true、commandId、milliseconds；
      - 由 ShizukuBridge 客户端轮询后在本机震动。
 
-  6. POST /api/commands/poll
-     - 可选参数 max（1~16，默认 16），非法返回 400 invalid_max；
-     - 返回 data.commands 数组，每项含 id、action、payload、
-       createdAtMillis；服务端对已派发命令保留 15 秒租约，超时重排，
-       命令总有效期 60 秒。
+  6. POST /api/tts（新增）
+     - 参数 text 非空且 ≤500 字符；可选 rate/pitch（0.1~4.0）、volume（0~1）；
+     - 不经过 Shell 白名单；入队 action=tts，由客户端 TextToSpeech 朗读。
 
-  7. POST /api/commands/result
+  7. POST /api/notify（新增）
+     - 参数 text 必填；title 缺省 ShizukuBridge；可选 channel、priority
+       （low/default/high）、sound（default/notification/alarm/ringtone/none
+       或 content:// / android.resource:// URI）；
+     - 不经过 Shell 白名单；入队 action=notify，客户端按优先级/提示音发通知。
+
+  8. POST /api/shell（新增）
+     - 参数 command 必填且 ≤4096 字符；
+     - 全部安全校验在服务端完成：devMode=false 仅严格白名单（dumpsys/settings
+       get/getprop/pm list packages/screencap 等）通过，越界命令 403 且绝不入队；
+       通过后 payload 仅含结构化 binary/fixedArgs/userArgs（devMode=false）；
+     - devMode=true 跳过白名单，但服务端先向全服广播红色警告
+       “警告 作者模式 正在执行高危命令 <command>”，再入队原始 command；
+     - 返回 data：queued=true、commandId、devMode。
+
+  9. POST /api/commands/poll
+     - 可选参数 max（1~16，默认 16），非法返回 400 invalid_max；
+     - 返回 data.commands 数组，每项含 id、action、taskType、payload、
+       createdAtMillis；顶层含 data.devMode；服务端对已派发命令保留 15 秒
+       租约，超时重排，命令总有效期 60 秒；devMode 关闭时残留作者模式命令
+       不下发。
+
+  10. POST /api/commands/result
      - 参数 id、ok 必填，可选 status（100~599）、durationMs（>=0）、
-       detail（字符串）；失败返回 400 对应错误码；
+       detail（字符串）、stdout/stderr（≤8192 字符）、exitCode（-1~65535）；
+       失败返回 400 对应错误码；
      - 未知命令 id 返回 404 unknown_command；重复回传幂等；
+     - action=shell 时服务端把结构化结果打印/广播到 Minecraft 聊天栏；
      - 返回 data：recorded=true、id、action、ok、status。
 
-  8. POST /api/shutdown
+  11. POST /api/shutdown
      - 返回 data.bye：true；
      - 约 300ms 后 daemon 线程调用 stop() 关闭 HTTPS 服务并释放线程池。
 
 - 服务端通用状态码：
   * 400：invalid_json / missing_path / missing_data / invalid_data /
-    missing_sound_id / invalid_milliseconds / invalid_max /
+    missing_sound_id / invalid_milliseconds / empty_text / text_too_long /
+    missing_text / invalid_notify / empty_command / command_too_long /
+    invalid_stdout / invalid_stderr / invalid_exit_code / invalid_max /
     missing_id / invalid_ok / invalid_status / invalid_duration /
     invalid_detail
+  * 403：普通模式 Shell 命令未通过服务端白名单（错误标识如 command_not_allowed /
+    shell_metacharacter_not_allowed / settings_command_not_allowed 等）
   * 401：unauthorized
   * 404：not_found / unknown_command
   * 405：method_not_allowed
@@ -412,8 +459,15 @@ ShizukuBridge —— 当前代码功能总结
      Token，缺失或错误返回 401 unauthorized，使用 MessageDigest.isEqual
      常量时间比较；
    - 服务端未配置 Token 时拒绝启动；
-   - 命令队列仅保存在服务端内存，客户端只执行白名单动作
-     vibrate/playSystemSound，未知动作返回 400 unsupported_action。
+   - 命令队列仅保存在服务端内存，客户端仅执行服务端下发动作
+     vibrate/playSystemSound/tts/notify/shell，未知动作返回 400 unsupported_action；
+   - 客户端是哑终端：Shell 白名单/作者模式校验 100% 在 Minecraft 服务端完成，
+     客户端不包含任何 Shell 白名单/黑名单安全判断；普通模式绝不使用 sh -c，
+     只用固定表把 binary 映射为 /system/bin 绝对路径并用 ProcessBuilder 字符串
+     数组执行，固定选项与用户参数间插入 --，防止 PATH/符号链接/重命名与参数注入；
+   - 作者模式 devMode 仅在服务端内存保存（硬编码随机盐 + PBKDF2-HMAC-SHA256
+     210000 次迭代哈希 + 恒定时间比较），MC 重启自动失效；客户端仅在服务端
+     下发 devMode=true 时使用 /system/bin/sh -c。
 3. 网络面控制
    - 客户端不监听任何端口，减少 Android 侧攻击面；
    - 服务端只绑定 127.0.0.1，不接受局域网连接；
@@ -671,10 +725,11 @@ app/src/main/：
   * DhizukuKeepAliveUserService.kt
                                在 Dhizuku 进程中执行的 DeviceOwner 保活策略
                                （应用管控锁定、Android 15+ 系统应用豁免、通知权限授予）
-  * Capability.kt / CapabilityExecutor.kt / SecurityGuard.kt /
-    RateLimiter.kt             能力开关与本地能力执行模块；BridgeService 通过
-                                CapabilityExecutor.executeRemoteCommand 执行
-                                服务端下发的 vibrate / playSystemSound 命令
+  * Capability.kt             本地用户能力开关（notify/vibrate/tts/clipboard/shizuku_exec）
+  * CapabilityExecutor.kt     服务端任务分发执行：vibrate/playSystemSound/tts/notify/shell
+  * ShellExecutor.kt          哑终端 Shell 执行器：固定绝对路径映射、-- 分隔、
+                               ProcessBuilder 数组执行（普通模式）/ /system/bin/sh -c（仅 devMode）
+  * SecurityGuard.kt / RateLimiter.kt  历史辅助模块
 - java/androidx/core/os/BundleCompat.java：
                                Dhizuku-API 2.5.4 引用但未声明依赖的
                                BundleCompat.getParcelable 最小兼容实现
@@ -698,7 +753,7 @@ app/src/main/：
   未知路径 404、非法 JSON 400、Base64 校验、文件读写/自动建目录/覆盖
   截断、缺失文件返回 null、提示音/震动入队与命令队列轮询/结果回传、
   /api/shutdown 停止服务；
-- ShizukuBridge：v1.3.1（versionCode 8）执行
+- ShizukuBridge：v1.4.0（versionCode 9）执行
   ./gradlew assembleDebug assembleRelease --console=plain --offline
   构建通过（BUILD SUCCESSFUL）；gradle.properties 配置
   android.builder.sdkDownload=false 避免配置阶段联网拉取 SDK 清单；
@@ -761,8 +816,18 @@ app/src/main/：
   commandId；客户端下一轮轮询拉取命令，在本机执行震动（受 cap_vibrate
   开关控制），客户端日志新增 /api/commands/vibrate 记录，并通过
   /api/commands/result 回传执行结果；
-- 服务端提示音/震动 HTTP 接口与游戏内测试指令不再直接在服务端 JVM
-  调用 AndroidSystemBridge 执行，所有设备动作统一由 Android 客户端完成；
+- 服务端提示音/震动/TTS/通知/Shell HTTP 接口与游戏内测试指令不再直接在
+  服务端 JVM 调用 AndroidSystemBridge 执行，所有设备动作统一由 Android
+  客户端完成；
+- /sbl tts 或 POST /api/tts 入队后客户端使用 TextToSpeech 朗读（rate/pitch/volume
+  生效，受 cap_tts 开关控制）；/sbl notify 或 POST /api/notify
+  使用 NotificationManager 发送（high 映射 IMPORTANCE_HIGH，自定义提示音绑定到
+  通道，受 cap_notify 开关控制）；
+- /sbl shell 普通模式仅白名单命令可入队，越界命令被服务端直接拒绝且客户端
+  永远不会收到；客户端执行时使用 /system/bin 绝对路径与 ProcessBuilder 字符串
+  数组，不出现 sh -c，固定选项与用户参数间带 --；作者模式经 PBKDF2 校验开启后
+  每次执行前全服广播红色警告，客户端按 devMode=true 用 /system/bin/sh -c 执行；
+- Shell 执行完成回传 stdout/stderr/exitCode 后，Minecraft 聊天栏显示结构化结果；
 - 点击“停止服务”后前台通知移除、服务停止，不再执行健康检查；下次打开
   应用或重启后仍会自动启动；手动停止时若 Dhizuku 保活已连接，会先尝试
   解除应用管控与系统应用豁免；

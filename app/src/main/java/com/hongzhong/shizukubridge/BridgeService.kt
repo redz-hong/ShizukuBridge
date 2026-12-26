@@ -192,7 +192,15 @@ class BridgeService : Service() {
             return
         }
         renewPollWakeLock()
+        if (poll.devMode) {
+            Log.w(TAG, "服务端当前处于作者模式 devMode=true，将按服务端标记执行 shell 任务")
+        }
         for (command in poll.commands) {
+            // 服务端每次轮询都会下发 devMode；payload 正常已带该字段，这里仅作缺省补全，
+            // 客户端不修改/不覆盖服务端给出的模式，也不做任何白名单判断。
+            if (command.action == "shell" && !command.payload.has("devMode")) {
+                command.payload.put("devMode", poll.devMode)
+            }
             executeRemoteCommand(command)
         }
     }
@@ -209,6 +217,14 @@ class BridgeService : Service() {
         val durationMs = (System.nanoTime() - startNanos) / 1_000_000L
         val ok = result.error == null && result.status in 200..299
         val detail = result.error ?: result.data?.toString().orEmpty()
+        val data = result.data
+        val stdout = if (data != null && data.has("stdout")) data.optString("stdout", "") else null
+        val stderr = if (data != null && data.has("stderr")) data.optString("stderr", "") else null
+        val exitCode = if (data != null && data.has("exitCode") && !data.isNull("exitCode")) {
+            data.optInt("exitCode", -1)
+        } else {
+            null
+        }
         val actionName = sanitizeAction(command.action)
         LogBuffer.record("/api/commands/$actionName", HOST, result.status, durationMs)
         if (ok) {
@@ -232,7 +248,10 @@ class BridgeService : Service() {
                 ok,
                 result.status,
                 detail,
-                durationMs
+                durationMs,
+                stdout = stdout,
+                stderr = stderr,
+                exitCode = exitCode
             )
         } catch (t: Throwable) {
             Log.w(TAG, "回传命令结果异常 id=${command.id}", t)

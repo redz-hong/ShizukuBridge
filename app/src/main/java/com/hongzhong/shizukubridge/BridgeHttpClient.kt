@@ -50,7 +50,9 @@ class BridgeHttpClient(
         val ok: Boolean,
         val commands: List<RemoteCommand>,
         val error: String? = null,
-        val status: Int = 200
+        val status: Int = 200,
+        /** 服务端下发的作者模式状态位（仅作任务模式参考，全部安全校验在服务端完成）。 */
+        val devMode: Boolean = false
     )
 
     private val sslContext: SSLContext by lazy { buildPinnedSslContext() }
@@ -124,6 +126,7 @@ class BridgeHttpClient(
             val item = array.optJSONObject(index) ?: continue
             val id = item.optString("id", "")
             val action = item.optString("action", "")
+                .ifBlank { item.optString("taskType", "") }
             if (id.isBlank() || action.isBlank()) continue
             commands.add(
                 RemoteCommand(
@@ -133,7 +136,8 @@ class BridgeHttpClient(
                 )
             )
         }
-        return PollResult(true, commands, null, result.status)
+        val devMode = data.optBoolean("devMode", false)
+        return PollResult(true, commands, null, result.status, devMode)
     }
 
     fun reportCommandResult(
@@ -141,7 +145,10 @@ class BridgeHttpClient(
         ok: Boolean,
         status: Int,
         detail: String,
-        durationMs: Long
+        durationMs: Long,
+        stdout: String? = null,
+        stderr: String? = null,
+        exitCode: Int? = null
     ): HttpResult {
         val payload = JSONObject()
             .put("id", id)
@@ -149,6 +156,15 @@ class BridgeHttpClient(
             .put("status", status)
             .put("detail", detail.take(MAX_DETAIL_CHARS))
             .put("durationMs", durationMs.coerceAtLeast(0L))
+        if (stdout != null) {
+            payload.put("stdout", stdout.take(MAX_OUTPUT_CHARS))
+        }
+        if (stderr != null) {
+            payload.put("stderr", stderr.take(MAX_OUTPUT_CHARS))
+        }
+        if (exitCode != null) {
+            payload.put("exitCode", exitCode)
+        }
         val result = post("/api/commands/result", payload)
         if (!isSuccessful(result)) return result
         return if (parseData(result.body)?.optBoolean("recorded", false) == true) {
@@ -313,6 +329,7 @@ class BridgeHttpClient(
         private const val READ_TIMEOUT_MILLIS = 5_000
         private const val DEFAULT_POLL_MAX = 16
         private const val MAX_DETAIL_CHARS = 256
+        private const val MAX_OUTPUT_CHARS = 8192
 
         // ShizukuBridgeLib 随包证书 SHA-256 指纹
         private val PINNED_CERT_SHA256 = "E846F84183605E595227E098C7384E35557C28208014E9DEBBEA812FCCBC630E"

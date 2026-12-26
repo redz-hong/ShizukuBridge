@@ -10,6 +10,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -35,6 +36,7 @@ class CapabilityExecutor(
     private val notificationHelper: NotificationHelper
 ) {
     private val appContext = context.applicationContext
+    private val shellExecutor = ShellExecutor()
 
     @Volatile
     private var tts: TextToSpeech? = null
@@ -77,6 +79,26 @@ class CapabilityExecutor(
                 executeVibrate(body)
             }
             "playSystemSound" -> executePlaySystemSound(payload)
+            "tts" -> {
+                if (!Capability.isEnabled(appContext, Capability.TTS)) {
+                    return ExecResult(403, error = "capability_disabled")
+                }
+                executeTts(payload)
+            }
+            "notify" -> {
+                if (!Capability.isEnabled(appContext, Capability.NOTIFY)) {
+                    return ExecResult(403, error = "capability_disabled")
+                }
+                executeNotify(payload)
+            }
+            "shell" -> {
+                // 是否为白名单/作者模式由 Minecraft 服务端 100% 判定；
+                // 这里仅检查本机用户是否启用了命令执行能力开关，然后交给哑终端执行器。
+                if (!Capability.isEnabled(appContext, Capability.SHIZUKU_EXEC)) {
+                    return ExecResult(403, error = "capability_disabled")
+                }
+                shellExecutor.executeShell(payload)
+            }
             else -> ExecResult(400, error = "unsupported_action")
         }
     }
@@ -89,8 +111,12 @@ class CapabilityExecutor(
         if (priority != "low" && priority != "default" && priority != "high") {
             return ExecResult(400, error = "invalid_priority")
         }
+        val sound = body.optString("sound", "").trim()
+        if (sound.length > 512) {
+            return ExecResult(400, error = "sound_too_long")
+        }
 
-        val sent = notificationHelper.showNotification(title, text, channel, priority)
+        val sent = notificationHelper.showNotification(title, text, channel, priority, sound)
         if (!sent) {
             return ExecResult(403, error = "notification_not_allowed")
         }
@@ -100,6 +126,7 @@ class CapabilityExecutor(
                 .put("sent", true)
                 .put("channel", channel)
                 .put("priority", priority)
+                .put("sound", sound)
         )
     }
 
@@ -250,15 +277,22 @@ class CapabilityExecutor(
         if (pitch.isNaN() || pitch.isInfinite() || pitch <= 0.0 || pitch > 4.0) {
             return ExecResult(400, error = "invalid_pitch")
         }
+        val volume = body.optDouble("volume", 1.0)
+        if (volume.isNaN() || volume.isInfinite() || volume < 0.0 || volume > 1.0) {
+            return ExecResult(400, error = "invalid_volume")
+        }
 
         val engine = ensureTts() ?: return ExecResult(503, error = "tts_unavailable")
         return try {
             engine.setSpeechRate(rate.toFloat())
             engine.setPitch(pitch.toFloat())
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.toFloat())
+            }
             val result = engine.speak(
                 text,
                 TextToSpeech.QUEUE_FLUSH,
-                null,
+                params,
                 "bridge-" + System.nanoTime()
             )
             if (result == TextToSpeech.SUCCESS) {
